@@ -1,81 +1,81 @@
 # pack
 
-Extractor y empaquetador de archivos para la terminal, escrito en Rust. Antes de extraer nada, `pack` inspecciona la estructura interna del archivo: evita tarbombs y carpetas anidadas redundantes, bloquea ataques Zip Slip, detecta Zip Bombs y permite extraer solo lo que necesitas.
+A terminal archive extractor and packer written in Rust. Before extracting anything, `pack` inspects the archive's internal structure: it prevents tarbombs and redundant nested folders, blocks Zip Slip attacks, detects Zip Bombs, and lets you extract only what you need.
 
-![pack -l mostrando el árbol de un zip](assets/screenshot-list.png)
+![pack -l showing the tree inside a zip archive](assets/screenshot-list.png)
 
-| Extracción sin carpeta duplicada | Empaquetar y verificar |
+| Extraction without a duplicated folder | Pack and verify |
 | :---: | :---: |
-| ![Extracción con pack](assets/screenshot-extract.png) | ![pack build y pack check](assets/screenshot-build.png) |
+| ![Extracting with pack](assets/screenshot-extract.png) | ![pack build and pack check](assets/screenshot-build.png) |
 
-## Características
+## Features
 
-- **Inspección previa (`-l`):** árbol interno con tamaños y ratio de compresión, sin extraer nada. Marca la estructura como limpia, tarbomb o carpeta redundante.
-- **Sin sorpresas al extraer:** si el archivo trae archivos sueltos (tarbomb), los envuelve en una carpeta con el nombre del archivo; si trae la carpeta duplicada (`proyecto/proyecto/…`), salta los niveles redundantes. Con `-w` siempre envuelve en una carpeta limpia.
-- **Seguridad:** bloquea rutas con `..` (Zip Slip) y avisa ante archivos desproporcionados (Zip Bomb), con límite configurable con `--max-mb` y confirmación automática con `-y`.
-- **Extracción selectiva:** por patrones glob (`-p "*.pdf"`, repetible), con selector interactivo en terminal (`-i`) o pasando patrones tras el archivo.
-- **Limpieza automática:** ignora basura de sistema operativo (`__MACOSX`, `.DS_Store`, `Thumbs.db`, `._*`) y corrige permisos rotos de Windows (777 → 644); ambos se pueden desactivar con `--clean-os false` y `--fix-perms false`.
-- **Sin pisar nada:** si el destino ya existe, renombra a `nombre (1)`; con `-f` sobrescribe. Con `--rm` borra el archivo original solo si la extracción salió bien.
-- **Empaquetar (`build`):** crea `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz` o `.tar.zst` respetando un `.packignore` (sintaxis tipo `.gitignore`) o el perfil `--clean`, que omite `.git`, `node_modules`, `target`, `__pycache__`, binarios y basura de sistema operativo.
-- **Verificar (`check`):** integridad SHA-256 o MD5 con hash explícito o archivo sidecar (`.sha256` / `.md5`). También puedes verificar antes de extraer con `--sha256` / `--md5`.
-- **Completions de shell:** genera el script para zsh, bash o fish con `--completions`.
+- **Inspect first (`-l`):** view the internal tree with file sizes and compression ratios without extracting anything. The structure is classified as clean, a tarbomb, or a redundant folder.
+- **No surprises when extracting:** if the archive contains loose files (a tarbomb), they are wrapped in a folder named after the archive; if it contains a duplicated folder (`project/project/…`), the redundant levels are skipped. With `-w`, contents are always wrapped in a clean folder.
+- **Security:** blocks paths containing `..` (Zip Slip) and warns about disproportionately large archives (Zip Bombs), with a configurable limit through `--max-mb` and automatic confirmation through `-y`.
+- **Selective extraction:** use glob patterns (`-p "*.pdf"`, repeatable), an interactive terminal selector (`-i`), or patterns passed after the archive.
+- **Automatic cleanup:** ignores operating-system junk (`__MACOSX`, `.DS_Store`, `Thumbs.db`, `._*`) and fixes broken Windows permissions (777 → 644); both can be disabled with `--clean-os false` and `--fix-perms false`.
+- **Never overwrites by default:** if the destination already exists, it is renamed to `name (1)`; use `-f` to overwrite. With `--rm`, the original archive is deleted only if extraction succeeds.
+- **Packing (`build`):** creates `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, or `.tar.zst` archives while respecting a `.packignore` file (`.gitignore`-style syntax) or the `--clean` profile, which skips `.git`, `node_modules`, `target`, `__pycache__`, binaries, and operating-system junk.
+- **Verification (`check`):** checks SHA-256 or MD5 integrity using an explicit hash or a sidecar file (`.sha256` / `.md5`). You can also verify before extracting with `--sha256` / `--md5`.
+- **Shell completions:** generate scripts for zsh, bash, or fish with `--completions`.
 
-## Formatos soportados
+## Supported formats
 
-- **Extraer e inspeccionar:** `.zip`, `.tar`, `.tar.gz` / `.tgz`, `.tar.bz2` / `.tbz2` / `.tbz`, `.tar.xz` / `.txz`, `.tar.zst` / `.tar.zstd` / `.tzst`. Además `.7z` y `.rar` si tienes `7z` (p7zip) o `unrar` en el `PATH`.
-- **Crear con `build`:** `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz` y `.tar.zst` (según la extensión de la salida).
+- **Extract and inspect:** `.zip`, `.tar`, `.tar.gz` / `.tgz`, `.tar.bz2` / `.tbz2` / `.tbz`, `.tar.xz` / `.txz`, `.tar.zst` / `.tar.zstd` / `.tzst`. Also `.7z` and `.rar` if `7z` (p7zip) or `unrar` is available in your `PATH`.
+- **Create with `build`:** `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, and `.tar.zst` (based on the output extension).
 
-## Instalación
+## Installation
 
-Requisito: **Rust** (con `cargo`). Compila e instala el comando `pack` en `~/.local/bin`:
+Requirement: **Rust** (with `cargo`). Build and install the `pack` command into `~/.local/bin`:
 
 ```bash
 ./install.sh
 ```
 
-O, si prefieres, con Cargo directamente:
+Or, if you prefer, use Cargo directly:
 
 ```bash
 cargo install --path .
 ```
 
-Asegúrate de que `~/.local/bin` esté en tu `PATH` para poder correr `pack` desde cualquier sitio.
+Make sure `~/.local/bin` is in your `PATH` so you can run `pack` from anywhere.
 
-## Uso
+## Usage
 
 ```bash
-# Inspeccionar el árbol sin extraer
-pack -l proyecto.zip
+# Inspect the tree without extracting
+pack -l project.zip
 
-# Extraer (envuelve tarbombs y salta carpetas redundantes solo)
-pack proyecto.zip
-pack archivo.tar.gz -C ~/Descargas
+# Extract (wraps tarbombs and skips redundant folders automatically)
+pack project.zip
+pack archive.tar.gz -C ~/Downloads
 
-# Extraer solo algunos archivos
-pack -p "*.pdf" documentos.zip
-pack -i proyecto.zip            # selector interactivo
+# Extract only some files
+pack -p "*.pdf" documents.zip
+pack -i project.zip            # interactive selector
 
-# Siempre dentro de una carpeta limpia
-pack -w proyecto.zip
+# Always extract into a clean folder
+pack -w project.zip
 
-# Verificar el checksum antes de extraer
-pack --sha256 <hash> proyecto.zip
+# Verify the checksum before extracting
+pack --sha256 <hash> project.zip
 
-# Empaquetar una carpeta (respeta .packignore)
-pack build proyecto
-pack build proyecto --clean -o proyecto.tar.gz
-pack build proyecto -o respaldo.zip
+# Pack a folder (respects .packignore)
+pack build project
+pack build project --clean -o project.tar.gz
+pack build project -o backup.zip
 
-# Verificar integridad (hash explícito o sidecar .sha256/.md5)
-pack check proyecto.tar.gz --sha256 <hash>
-pack check proyecto.tar.gz
+# Verify integrity (explicit hash or .sha256/.md5 sidecar)
+pack check project.tar.gz --sha256 <hash>
+pack check project.tar.gz
 
-# Completions para tu shell
+# Completions for your shell
 pack --completions zsh > ~/.zsh/completions/_pack
 pack --completions bash > ~/.local/share/bash-completion/completions/pack
 pack --completions fish > ~/.config/fish/completions/pack.fish
 ```
 
-## Licencia
+## License
 
-GPL-3.0. Hecho por WlD.
+GPL-3.0. Made by WlD.
