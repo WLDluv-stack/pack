@@ -27,7 +27,9 @@ A terminal archive extractor and packer written in Rust. Before extracting anyth
 
 ## Installation
 
-Requirement: **Rust** (with `cargo`). Build and install the `pack` command into `~/.local/bin`:
+**Prebuilt binary (Linux x86_64):** download `pack-linux-x86_64` from the [latest release](https://github.com/WLDluv-stack/pack/releases/latest), make it executable, and put it anywhere in your `PATH`. It's a static binary with no dependencies.
+
+**From source:** requirement: **Rust** (with `cargo`). Build and install the `pack` command into `~/.local/bin`:
 
 ```bash
 ./install.sh
