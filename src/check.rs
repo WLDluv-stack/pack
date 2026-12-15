@@ -43,8 +43,6 @@ pub fn compute_hash(path: &Path, algo: HashAlgo) -> Result<String> {
     }
 }
 
-/// Looks for sidecar files like `<file>.sha256`, `<file>.md5`, `SHA256SUMS`, `MD5SUMS`
-/// in the same directory and extracts the expected hash for `<file>`.
 pub fn find_sidecar_hash(file: &Path) -> Result<Option<(HashAlgo, String, String)>> {
     let file_name = file
         .file_name()
@@ -84,7 +82,6 @@ fn parse_checksum_content(content: &str, target_filename: &str) -> Option<String
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
 
-    // Single-line bare hash file
     if lines.len() == 1 && !lines[0].contains(' ') && !lines[0].contains('\t') {
         return Some(lines[0].to_ascii_lowercase());
     }

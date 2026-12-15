@@ -16,98 +16,78 @@ pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Commands>,
 
-    /// Archive files to process (and optional glob patterns when passing a single archive)
-    #[arg(value_name = "ARCHIVE_OR_PATTERN")]
+    #[arg(value_name = "ARCHIVE_OR_PATTERN", help = "Archive files to process (and optional glob patterns when passing a single archive)")]
     pub inputs: Vec<String>,
 
-    /// Show internal tree structure with sizes and compression ratio without extracting
-    #[arg(short = 'l', long = "list")]
+    #[arg(short = 'l', long = "list", help = "Show internal tree structure with sizes and compression ratio without extracting")]
     pub list: bool,
 
-    /// Interactive terminal selector to choose which files to extract
-    #[arg(short = 'i', long = "interactive")]
+    #[arg(short = 'i', long = "interactive", help = "Interactive terminal selector to choose which files to extract")]
     pub interactive: bool,
 
-    /// Glob patterns of files to extract (e.g. -p "*.pdf")
-    #[arg(short = 'p', long = "pattern", value_name = "GLOB")]
+    #[arg(short = 'p', long = "pattern", value_name = "GLOB", help = "Glob patterns of files to extract (e.g. -p \"*.pdf\")")]
     pub patterns: Vec<String>,
 
-    /// Target directory to extract into (defaults to current directory)
-    #[arg(short = 'C', long = "dir", value_name = "DIR")]
+    #[arg(short = 'C', long = "dir", value_name = "DIR", help = "Target directory to extract into (defaults to current directory)")]
     pub output_dir: Option<PathBuf>,
 
-    /// Always wrap extracted contents in a clean folder named after the archive
-    #[arg(short = 'w', long = "wrap")]
+    #[arg(short = 'w', long = "wrap", help = "Always wrap extracted contents in a clean folder named after the archive")]
     pub wrap: bool,
 
-    /// Overwrite existing files/folders instead of renaming to "name (1)"
-    #[arg(short = 'f', long = "force")]
+    #[arg(short = 'f', long = "force", help = "Overwrite existing files/folders instead of renaming to \"name (1)\"")]
     pub force: bool,
 
-    /// Automatically confirm prompts (e.g. Zip Bomb warnings)
-    #[arg(short = 'y', long = "yes")]
+    #[arg(short = 'y', long = "yes", help = "Automatically confirm prompts (e.g. Zip Bomb warnings)")]
     pub yes: bool,
 
-    /// Maximum uncompressed size in MB before prompting for confirmation (default 1024 MB)
-    #[arg(long = "max-mb", default_value_t = 1024)]
+    #[arg(long = "max-mb", default_value_t = 1024, help = "Maximum uncompressed size in MB before prompting for confirmation (default 1024 MB)")]
     pub max_mb: u64,
 
-    /// Ignore OS metadata junk (__MACOSX, .DS_Store, Thumbs.db, ._*)
-    #[arg(long = "clean-os", default_value_t = true, action = clap::ArgAction::Set)]
+    #[arg(long = "clean-os", default_value_t = true, action = clap::ArgAction::Set, help = "Ignore OS metadata junk (__MACOSX, .DS_Store, Thumbs.db, ._*)")]
     pub clean_os: bool,
 
-    /// Fix broken Windows permissions (e.g. text files marked 777 -> 644)
-    #[arg(long = "fix-perms", default_value_t = true, action = clap::ArgAction::Set)]
+    #[arg(long = "fix-perms", default_value_t = true, action = clap::ArgAction::Set, help = "Fix broken Windows permissions (e.g. text files marked 777 -> 644)")]
     pub fix_perms: bool,
 
-    /// Delete the original archive only if extraction succeeds without errors
-    #[arg(long = "rm")]
+    #[arg(long = "rm", help = "Delete the original archive only if extraction succeeds without errors")]
     pub remove_source: bool,
 
-    /// Verify SHA-256 checksum before extracting
-    #[arg(long = "sha256", value_name = "HASH")]
+    #[arg(long = "sha256", value_name = "HASH", help = "Verify SHA-256 checksum before extracting")]
     pub sha256: Option<String>,
 
-    /// Verify MD5 checksum before extracting
-    #[arg(long = "md5", value_name = "HASH")]
+    #[arg(long = "md5", value_name = "HASH", help = "Verify MD5 checksum before extracting")]
     pub md5: Option<String>,
 
-    /// Generate shell completion script (zsh, bash, fish)
-    #[arg(long = "completions", value_enum, value_name = "SHELL")]
+    #[arg(long = "completions", value_enum, value_name = "SHELL", help = "Generate shell completion script (zsh, bash, fish)")]
     pub completions: Option<CompletionShell>,
 }
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    /// Compress a folder using .packignore or the --clean profile
+    #[command(about = "Compress a folder using .packignore or the --clean profile")]
     Build {
-        /// Source folder or file to compress
+        #[arg(help = "Source folder or file to compress")]
         source: PathBuf,
 
-        /// Output archive path (e.g. project.tar.gz, backup.zip). Defaults to <folder>.tar.gz
-        #[arg(short = 'o', long = "output")]
+        #[arg(short = 'o', long = "output", help = "Output archive path (e.g. project.tar.gz, backup.zip). Defaults to <folder>.tar.gz")]
         output: Option<PathBuf>,
 
-        /// Clean profile: omit .git, node_modules, __pycache__, target, dist, binaries, and OS junk
-        #[arg(long = "clean")]
+        #[arg(long = "clean", help = "Clean profile: omit .git, node_modules, __pycache__, target, dist, binaries, and OS junk")]
         clean: bool,
 
-        /// Overwrite output file if it already exists
-        #[arg(short = 'f', long = "force")]
+        #[arg(short = 'f', long = "force", help = "Overwrite output file if it already exists")]
         force: bool,
     },
 
-    /// Verify SHA-256 or MD5 integrity of a file (via explicit hash or .sha256/.md5 sidecar)
+    #[command(about = "Verify SHA-256 or MD5 integrity of a file (via explicit hash or .sha256/.md5 sidecar)")]
     Check {
-        /// File to verify
+        #[arg(help = "File to verify")]
         file: PathBuf,
 
-        /// Expected SHA-256 hash
-        #[arg(long = "sha256")]
+        #[arg(long = "sha256", help = "Expected SHA-256 hash")]
         sha256: Option<String>,
 
-        /// Expected MD5 hash
-        #[arg(long = "md5")]
+        #[arg(long = "md5", help = "Expected MD5 hash")]
         md5: Option<String>,
     },
 }

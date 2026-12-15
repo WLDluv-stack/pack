@@ -86,7 +86,6 @@ fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // Interactive mode runs sequentially
     if cli.interactive {
         for arch in &archives {
             process_single_archive(arch, &cli, &base_out, glob_set.as_ref(), true)?;
@@ -94,7 +93,6 @@ fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // Single archive vs parallel batch extraction
     if archives.len() == 1 {
         if let Some(report) =
             process_single_archive(&archives[0], &cli, &base_out, glob_set.as_ref(), false)?
@@ -172,7 +170,6 @@ fn build_glob_set(patterns: &[String]) -> anyhow::Result<Option<GlobSet>> {
     let mut builder = GlobSetBuilder::new();
     for pat in patterns {
         builder.add(Glob::new(pat)?);
-        // Also match against basename if pattern has no `/`
         if !pat.contains('/') {
             builder.add(Glob::new(&format!("**/{}", pat))?);
         }
@@ -206,12 +203,10 @@ fn process_single_archive(
         anyhow::bail!("File not found: {}", arch.display());
     }
 
-    // Integrity check if --sha256 / --md5 or sidecar exists
     verify_integrity(arch, cli.sha256.as_deref(), cli.md5.as_deref(), false)?;
 
     let entries = list_entries(arch)?;
 
-    // Validate all paths against Zip Slip upfront
     for e in &entries {
         validate_safe_path(&e.path)?;
     }

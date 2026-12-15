@@ -4,9 +4,6 @@ use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-/// Validates an archive entry path against Zip Slip attacks.
-/// Rejects `..`, leading `/`, Windows prefixes, and null bytes.
-/// Returns a normalized relative `PathBuf` (may be empty if the entry was just `.`).
 pub fn validate_safe_path(raw: &Path) -> Result<PathBuf> {
     let raw_str = raw.to_string_lossy();
     if raw_str.contains('\0') {
@@ -32,8 +29,6 @@ pub fn validate_safe_path(raw: &Path) -> Result<PathBuf> {
     Ok(clean)
 }
 
-/// Returns true if the path belongs to OS metadata/junk files
-/// such as `__MACOSX`, `.DS_Store`, `Thumbs.db`, `desktop.ini`, or AppleDouble `._*`.
 pub fn is_os_junk(path: &Path) -> bool {
     for comp in path.components() {
         if let Component::Normal(os_str) = comp {
@@ -51,7 +46,6 @@ pub fn is_os_junk(path: &Path) -> bool {
     false
 }
 
-/// Checks if a file looks like a real executable (ELF binary or `#!` shebang).
 fn is_actually_executable(path: &Path) -> bool {
     let mut file = match fs::File::open(path) {
         Ok(f) => f,
@@ -71,7 +65,6 @@ fn is_actually_executable(path: &Path) -> bool {
     false
 }
 
-/// Fixes broken permissions typical of Windows/FAT archives (e.g. 0777 on text files).
 #[cfg(unix)]
 pub fn fix_permissions(path: &Path, is_dir: bool, orig_mode: Option<u32>) {
     use std::os::unix::fs::PermissionsExt;
@@ -82,10 +75,8 @@ pub fn fix_permissions(path: &Path, is_dir: bool, orig_mode: Option<u32>) {
     }
 
     let mut mode = orig_mode.unwrap_or(0o644) & 0o777;
-    // Strip group/other write bits (never leave 0777 or 0666)
     mode &= !0o022;
 
-    // If any execute bit is set, verify whether it should actually be executable
     if mode & 0o111 != 0 {
         let ext = path
             .extension()
@@ -117,7 +108,6 @@ pub fn fix_permissions(path: &Path, is_dir: bool, orig_mode: Option<u32>) {
 #[cfg(not(unix))]
 pub fn fix_permissions(_path: &Path, _is_dir: bool, _orig_mode: Option<u32>) {}
 
-/// Checks for potential Zip Bombs before extracting.
 pub fn check_zip_bomb(
     total_uncompressed: u64,
     archive_size: u64,
@@ -172,8 +162,6 @@ pub fn check_zip_bomb(
     }
 }
 
-/// Resolves destination path collisions.
-/// If `force` is false and `target` already exists, appends ` (1)`, ` (2)`, etc.
 pub fn resolve_collision(target: &Path, force: bool) -> PathBuf {
     if force || !target.exists() {
         return target.to_path_buf();
@@ -185,7 +173,6 @@ pub fn resolve_collision(target: &Path, force: bool) -> PathBuf {
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "output".to_string());
 
-    // If it's an existing directory or has no extension, append " (n)" to the full name
     let is_dir_like = target.is_dir() || target.extension().is_none();
 
     for i in 1..10_000 {

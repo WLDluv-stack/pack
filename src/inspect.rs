@@ -6,11 +6,8 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StructureKind {
-    /// Multiple loose files/folders at archive root -> wrap in `<clean_name>/`
     Tarbomb,
-    /// Nested single-child directories (`a/b/c/...`) -> strip redundant levels
     RedundantWrapper { strip_levels: usize },
-    /// Single root folder with useful content (or single file) -> extract as-is
     Clean,
 }
 
@@ -45,7 +42,6 @@ impl DirNode {
     }
 }
 
-/// Inspects archive entries and classifies the internal structure.
 pub fn classify_structure(
     entries: &[ArchiveEntry],
     clean_os: bool,
@@ -80,7 +76,6 @@ pub fn classify_structure(
         };
     }
 
-    // Multiple items at root -> Tarbomb
     if root_count > 1 || (root.files.len() == 1 && !root.dirs.is_empty()) {
         return StructurePlan {
             kind: StructureKind::Tarbomb,
@@ -89,7 +84,6 @@ pub fn classify_structure(
         };
     }
 
-    // Single file at root
     if root.files.len() == 1 && root.dirs.is_empty() {
         return StructurePlan {
             kind: StructureKind::Clean,
@@ -98,7 +92,6 @@ pub fn classify_structure(
         };
     }
 
-    // Single directory at root: walk down redundant single-directory chain
     let mut depth = 0usize;
     let mut curr = &root;
     while curr.files.is_empty() && curr.dirs.len() == 1 {
@@ -114,7 +107,6 @@ pub fn classify_structure(
             wrap_in_folder: force_wrap,
         }
     } else if force_wrap {
-        // Strip all redundant levels and wrap in `<clean_name>/`
         StructurePlan {
             kind: StructureKind::RedundantWrapper {
                 strip_levels: depth,
@@ -123,7 +115,6 @@ pub fn classify_structure(
             wrap_in_folder: true,
         }
     } else {
-        // Keep the innermost folder that holds the actual files so we don't create a tarbomb
         let strip = if curr.files.len() == 1 && curr.dirs.is_empty() {
             depth
         } else {
@@ -139,7 +130,6 @@ pub fn classify_structure(
     }
 }
 
-/// Computes the relative destination path for an entry given `strip_levels`.
 pub fn apply_strip_levels(clean_path: &std::path::Path, strip_levels: usize) -> Option<PathBuf> {
     if strip_levels == 0 {
         return Some(clean_path.to_path_buf());
@@ -180,7 +170,6 @@ impl TreePrintNode {
     }
 }
 
-/// Prints a formatted tree view (`pack -l`) of the archive without extracting anything.
 pub fn print_tree(
     entries: &[ArchiveEntry],
     plan: &StructurePlan,

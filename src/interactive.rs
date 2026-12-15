@@ -11,8 +11,6 @@ use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 
-/// Interactive terminal selector (`pack -i`).
-/// Returns `Some(selected_paths)` or `None` if user cancelled.
 pub fn select_entries_interactively(
     entries: &[ArchiveEntry],
     clean_os: bool,

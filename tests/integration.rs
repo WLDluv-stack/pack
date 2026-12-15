@@ -138,7 +138,6 @@ fn test_collision_renames_and_clean_os_ignores_junk() {
     let arch = tmp.path().join("proj.zip");
     create_clean_zip_with_macos_junk(&arch);
 
-    // First extraction -> mi_proyecto/
     let out1 = Command::new(pack_bin())
         .arg(&arch)
         .arg("-C")
@@ -150,7 +149,6 @@ fn test_collision_renames_and_clean_os_ignores_junk() {
     assert!(!tmp.path().join("__MACOSX").exists());
     assert!(!tmp.path().join("mi_proyecto/.DS_Store").exists());
 
-    // Second extraction without --force -> mi_proyecto (1)/
     let out2 = Command::new(pack_bin())
         .arg(&arch)
         .arg("-C")
@@ -251,7 +249,6 @@ fn test_build_clean_and_packignore_and_check() {
     );
     assert!(out_arch.is_file());
 
-    // List built archive to verify exclusions
     let list_out = Command::new(pack_bin())
         .arg("-l")
         .arg(&out_arch)
@@ -263,7 +260,6 @@ fn test_build_clean_and_packignore_and_check() {
     assert!(!list_stdout.contains("node_modules"));
     assert!(!list_stdout.contains(".git"));
 
-    // Compute sha256 and test `pack check`
     let bytes = fs::read(&out_arch).unwrap();
     let hash = hex::encode(Sha256::digest(&bytes));
 
@@ -377,8 +373,6 @@ fn test_zip_unsafe_symlink_extracts_nothing() {
     let tmp = TempDir::new().unwrap();
     let arch = tmp.path().join("atomic.zip");
 
-    // The good file comes first: upfront validation must still abort
-    // before anything (not even good.txt) is extracted.
     let f = File::create(&arch).unwrap();
     let mut zip = ZipWriter::new(f);
     add_zip_file(&mut zip, "good.txt", "good");

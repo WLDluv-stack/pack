@@ -62,8 +62,6 @@ const COMPOUND_EXTS: &[&str] = &[
     ".rar",
 ];
 
-/// Strips compound archive extensions (`.tar.gz`, `.tar.xz`, `.zip`, etc.)
-/// to produce a clean folder name.
 pub fn normalize_base_name(path: &Path) -> String {
     let file_name = path
         .file_name()
@@ -113,7 +111,6 @@ pub fn is_supported_archive(path: &Path) -> bool {
     detect_format(path).is_ok()
 }
 
-/// Checks if an external binary (like `7z` or `unrar`) is available in `PATH`.
 pub fn which_bin(name: &str) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
@@ -125,7 +122,6 @@ pub fn which_bin(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Unified reader: returns the list of internal entries without extracting anything.
 pub fn list_entries(path: &Path) -> Result<Vec<ArchiveEntry>> {
     let fmt = detect_format(path)?;
     match fmt {
@@ -319,7 +315,6 @@ fn parse_7z_slt(stdout: &str) -> Result<Vec<ArchiveEntry>> {
     Ok(entries)
 }
 
-/// Computes the target path mapping for entries, handling `--wrap` and collision resolution.
 struct DestMapper {
     dest_root: PathBuf,
     strip_levels: usize,
@@ -348,7 +343,6 @@ impl DestMapper {
             });
         }
 
-        // Not wrapping: find the single top-level entry after stripping
         let mut first_comps: HashSet<String> = HashSet::new();
         for e in entries {
             let safe = match validate_safe_path(&e.path) {
@@ -432,8 +426,6 @@ pub fn extract_archive(
     fix_perms: bool,
 ) -> Result<ExtractionReport> {
     let fmt = detect_format(archive_path)?;
-    // Validate zip symlinks upfront, before creating the destination or
-    // extracting anything, so an unsafe link aborts atomically.
     if fmt == ArchiveFormat::Zip {
         validate_zip_symlinks(archive_path)?;
     }
@@ -498,15 +490,10 @@ fn should_skip_entry(
     Ok(Some(safe))
 }
 
-/// Returns true if a unix mode describes a symbolic link (file type 0o120000).
 fn is_symlink_mode(mode: Option<u32>) -> bool {
     mode.map(|m| m & 0o170000 == 0o120000).unwrap_or(false)
 }
 
-/// Checks every symlink entry in a zip before anything is extracted.
-/// Mirrors the tar handling: a link pointing to an absolute path or
-/// containing `..` aborts the whole extraction; safe links are simply
-/// never recreated (see `extract_zip`).
 fn validate_zip_symlinks(archive_path: &Path) -> Result<()> {
     let file = File::open(archive_path)?;
     let mut archive = ZipArchive::new(BufReader::new(file))?;
@@ -517,8 +504,6 @@ fn validate_zip_symlinks(archive_path: &Path) -> Result<()> {
             continue;
         }
         let raw_path = PathBuf::from(item.name());
-        // The link target is the entry content. Cap the read: a real
-        // symlink target is a path, never megabytes of data.
         let mut target_bytes = Vec::new();
         item.by_ref()
             .take(64 * 1024)
@@ -559,10 +544,6 @@ fn extract_zip(
             None => continue,
         };
 
-        // Never recreate symlinks (same as tar): safe links were already
-        // validated upfront, unsafe ones aborted the extraction. Entries
-        // below the link path (link/file.txt) still extract normally,
-        // creating a real directory in its place.
         if is_symlink_mode(orig_mode) {
             continue;
         }
@@ -614,7 +595,6 @@ fn extract_tar(
         let is_dir = entry_type.is_dir();
         let orig_mode = entry.header().mode().ok();
 
-        // Skip symlinks/hardlinks pointing outside or unsafe
         if entry_type.is_symlink() || entry_type.is_hard_link() {
             if let Ok(Some(link_target)) = entry.link_name() {
                 if validate_safe_path(&link_target).is_err() {
