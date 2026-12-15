@@ -12,7 +12,7 @@ A terminal archive extractor and packer written in Rust. Before extracting anyth
 
 - **Inspect first (`-l`):** view the internal tree with file sizes and compression ratios without extracting anything. The structure is classified as clean, a tarbomb, or a redundant folder.
 - **No surprises when extracting:** if the archive contains loose files (a tarbomb), they are wrapped in a folder named after the archive; if it contains a duplicated folder (`project/project/…`), the redundant levels are skipped. With `-w`, contents are always wrapped in a clean folder.
-- **Security:** blocks paths containing `..` (Zip Slip) and warns about disproportionately large archives (Zip Bombs), with a configurable limit through `--max-mb` and automatic confirmation through `-y`.
+- **Security:** blocks `..` and absolute paths (Zip Slip) before extracting anything, and never recreates archive symlinks or hardlinks — tar links pointing outside the destination are blocked outright. Also warns about disproportionately large archives (Zip Bombs), with a configurable limit through `--max-mb` and automatic confirmation through `-y`.
 - **Selective extraction:** use glob patterns (`-p "*.pdf"`, repeatable), an interactive terminal selector (`-i`), or patterns passed after the archive.
 - **Automatic cleanup:** ignores operating-system junk (`__MACOSX`, `.DS_Store`, `Thumbs.db`, `._*`) and fixes broken Windows permissions (777 → 644); both can be disabled with `--clean-os false` and `--fix-perms false`.
 - **Never overwrites by default:** if the destination already exists, it is renamed to `name (1)`; use `-f` to overwrite. With `--rm`, the original archive is deleted only if extraction succeeds.
@@ -27,15 +27,17 @@ A terminal archive extractor and packer written in Rust. Before extracting anyth
 
 ## Installation
 
-**Prebuilt binary (Linux x86_64):** download `pack-linux-x86_64` from the [latest release](https://github.com/WLDluv-stack/pack/releases/latest), make it executable, and put it anywhere in your `PATH`. It's a static binary with no dependencies.
+**Prebuilt binary (Linux x86_64):** if you don't have Rust installed, download `pack-linux-x86_64` from the [latest release](https://github.com/WLDluv-stack/pack/releases/latest), make it executable, and put it anywhere in your `PATH`. It's a static binary (`x86_64-unknown-linux-musl`) with no dependencies.
 
-**From source:** requirement: **Rust** (with `cargo`). Build and install the `pack` command into `~/.local/bin`:
+**From source:** requirement: **Rust** (with `cargo`). Clone the repo and build:
 
 ```bash
+git clone https://github.com/WLDluv-stack/pack.git
+cd pack
 ./install.sh
 ```
 
-Or, if you prefer, use Cargo directly:
+This installs the `pack` command into `~/.local/bin`. Or, if you prefer, use Cargo directly:
 
 ```bash
 cargo install --path .
