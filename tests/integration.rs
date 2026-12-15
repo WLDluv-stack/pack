@@ -297,3 +297,170 @@ fn test_completions_generation() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.contains("#compdef pack"));
 }
+
+fn add_zip_file(zip: &mut ZipWriter<File>, name: &str, content: &str) {
+    zip.start_file(name, SimpleFileOptions::default()).unwrap();
+    zip.write_all(content.as_bytes()).unwrap();
+}
+
+fn add_zip_symlink(zip: &mut ZipWriter<File>, name: &str, target: &str) {
+    zip.add_symlink(name, target, SimpleFileOptions::default())
+        .unwrap();
+}
+
+#[test]
+fn test_zip_symlink_absolute_target_is_blocked() {
+    let tmp = TempDir::new().unwrap();
+    let arch = tmp.path().join("abs-link.zip");
+    let outside = tmp.path().join("outside");
+    fs::create_dir_all(&outside).unwrap();
+
+    let f = File::create(&arch).unwrap();
+    let mut zip = ZipWriter::new(f);
+    add_zip_file(&mut zip, "good.txt", "good");
+    add_zip_symlink(&mut zip, "link", &outside.to_string_lossy());
+    add_zip_file(&mut zip, "link/evil.txt", "pwned");
+    zip.finish().unwrap();
+
+    let dest = tmp.path().join("dest");
+    let out = Command::new(pack_bin())
+        .arg(&arch)
+        .arg("-C")
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "absolute symlink must be rejected");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Unsafe link blocked"),
+        "stderr was: {}",
+        stderr
+    );
+    assert!(!outside.join("evil.txt").exists(), "nothing may escape");
+}
+
+#[test]
+fn test_zip_symlink_dotdot_target_is_blocked() {
+    let tmp = TempDir::new().unwrap();
+    let arch = tmp.path().join("dotdot-link.zip");
+
+    let f = File::create(&arch).unwrap();
+    let mut zip = ZipWriter::new(f);
+    add_zip_file(&mut zip, "good.txt", "good");
+    add_zip_symlink(&mut zip, "link", "../../outside");
+    add_zip_file(&mut zip, "link/evil.txt", "pwned");
+    zip.finish().unwrap();
+
+    let dest = tmp.path().join("dest");
+    let out = Command::new(pack_bin())
+        .arg(&arch)
+        .arg("-C")
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "'..' symlink must be rejected");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("Unsafe link blocked"),
+        "stderr was: {}",
+        stderr
+    );
+    assert!(
+        stderr.contains("../../outside"),
+        "stderr was: {}",
+        stderr
+    );
+}
+
+#[test]
+fn test_zip_unsafe_symlink_extracts_nothing() {
+    let tmp = TempDir::new().unwrap();
+    let arch = tmp.path().join("atomic.zip");
+
+    // The good file comes first: upfront validation must still abort
+    // before anything (not even good.txt) is extracted.
+    let f = File::create(&arch).unwrap();
+    let mut zip = ZipWriter::new(f);
+    add_zip_file(&mut zip, "good.txt", "good");
+    add_zip_symlink(&mut zip, "link", "/tmp/outside");
+    add_zip_file(&mut zip, "link/evil.txt", "pwned");
+    zip.finish().unwrap();
+
+    let dest = tmp.path().join("dest");
+    let out = Command::new(pack_bin())
+        .arg(&arch)
+        .arg("-C")
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        !dest.exists() || fs::read_dir(&dest).unwrap().next().is_none(),
+        "destination must stay empty, found: {:?}",
+        dest.read_dir().map(|d| d.count())
+    );
+    assert!(!tmp.path().join("good.txt").exists());
+}
+
+#[test]
+fn test_zip_safe_symlink_is_skipped_not_created() {
+    let tmp = TempDir::new().unwrap();
+    let arch = tmp.path().join("safe-link.zip");
+
+    let f = File::create(&arch).unwrap();
+    let mut zip = ZipWriter::new(f);
+    add_zip_file(&mut zip, "app/real.txt", "real");
+    add_zip_symlink(&mut zip, "app/link", "inner");
+    zip.finish().unwrap();
+
+    let out = Command::new(pack_bin())
+        .arg(&arch)
+        .arg("-C")
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "pack failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(tmp.path().join("app/real.txt").is_file());
+    assert!(
+        fs::symlink_metadata(tmp.path().join("app/link")).is_err(),
+        "safe symlink must be skipped, not created"
+    );
+}
+
+#[test]
+fn test_zip_entries_through_safe_symlink_stay_inside() {
+    let tmp = TempDir::new().unwrap();
+    let arch = tmp.path().join("through-link.zip");
+
+    let f = File::create(&arch).unwrap();
+    let mut zip = ZipWriter::new(f);
+    add_zip_symlink(&mut zip, "app/link", "inner");
+    add_zip_file(&mut zip, "app/link/evil.txt", "inside");
+    add_zip_file(&mut zip, "app/real.txt", "real");
+    zip.finish().unwrap();
+
+    let out = Command::new(pack_bin())
+        .arg(&arch)
+        .arg("-C")
+        .arg(tmp.path())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "pack failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let link_path = tmp.path().join("app/link");
+    let meta = fs::symlink_metadata(&link_path).unwrap();
+    assert!(meta.is_dir(), "link path must become a real directory");
+    assert!(!meta.file_type().is_symlink(), "must not be a symlink");
+    assert_eq!(
+        fs::read_to_string(link_path.join("evil.txt")).unwrap(),
+        "inside"
+    );
+    assert!(tmp.path().join("app/real.txt").is_file());
+}

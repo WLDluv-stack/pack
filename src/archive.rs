@@ -431,8 +431,13 @@ pub fn extract_archive(
     clean_os: bool,
     fix_perms: bool,
 ) -> Result<ExtractionReport> {
-    fs::create_dir_all(base_output_dir)?;
     let fmt = detect_format(archive_path)?;
+    // Validate zip symlinks upfront, before creating the destination or
+    // extracting anything, so an unsafe link aborts atomically.
+    if fmt == ArchiveFormat::Zip {
+        validate_zip_symlinks(archive_path)?;
+    }
+    fs::create_dir_all(base_output_dir)?;
     let mapper = DestMapper::new(archive_path, entries, plan, base_output_dir, force, clean_os)?;
 
     let files_extracted = match fmt {
@@ -493,6 +498,45 @@ fn should_skip_entry(
     Ok(Some(safe))
 }
 
+/// Returns true if a unix mode describes a symbolic link (file type 0o120000).
+fn is_symlink_mode(mode: Option<u32>) -> bool {
+    mode.map(|m| m & 0o170000 == 0o120000).unwrap_or(false)
+}
+
+/// Checks every symlink entry in a zip before anything is extracted.
+/// Mirrors the tar handling: a link pointing to an absolute path or
+/// containing `..` aborts the whole extraction; safe links are simply
+/// never recreated (see `extract_zip`).
+fn validate_zip_symlinks(archive_path: &Path) -> Result<()> {
+    let file = File::open(archive_path)?;
+    let mut archive = ZipArchive::new(BufReader::new(file))?;
+
+    for i in 0..archive.len() {
+        let mut item = archive.by_index(i)?;
+        if !is_symlink_mode(item.unix_mode()) {
+            continue;
+        }
+        let raw_path = PathBuf::from(item.name());
+        // The link target is the entry content. Cap the read: a real
+        // symlink target is a path, never megabytes of data.
+        let mut target_bytes = Vec::new();
+        item.by_ref()
+            .take(64 * 1024)
+            .read_to_end(&mut target_bytes)?;
+        let link_target = PathBuf::from(String::from_utf8_lossy(&target_bytes).into_owned());
+        if validate_safe_path(&link_target).is_err() {
+            bail!(
+                "Unsafe link blocked in {}: {:?} -> {:?}",
+                archive_path.display(),
+                raw_path,
+                link_target
+            );
+        }
+    }
+
+    Ok(())
+}
+
 fn extract_zip(
     archive_path: &Path,
     mapper: &DestMapper,
@@ -514,6 +558,14 @@ fn extract_zip(
             Some(s) => s,
             None => continue,
         };
+
+        // Never recreate symlinks (same as tar): safe links were already
+        // validated upfront, unsafe ones aborted the extraction. Entries
+        // below the link path (link/file.txt) still extract normally,
+        // creating a real directory in its place.
+        if is_symlink_mode(orig_mode) {
+            continue;
+        }
 
         let target = match mapper.map_path(&safe) {
             Some(t) => t,
