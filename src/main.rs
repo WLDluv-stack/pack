@@ -2,12 +2,16 @@ mod archive;
 mod build;
 mod check;
 mod cli;
+mod diff;
+mod encoding;
 mod inspect;
 mod interactive;
 mod security;
+mod undo;
 
 use archive::{
-    extract_archive, is_supported_archive, list_entries, ArchiveEntry, ExtractionReport,
+    extract_archive, is_supported_archive, list_entries, preview_destination, ArchiveEntry,
+    ExtractOptions, ExtractionReport,
 };
 use check::verify_integrity;
 use clap::{CommandFactory, Parser};
@@ -40,15 +44,28 @@ fn run() -> anyhow::Result<()> {
     if let Some(cmd) = cli.command {
         match cmd {
             Commands::Build {
-                source,
+                sources,
                 output,
                 clean,
+                fast,
+                level,
                 force,
             } => {
-                return build::build_archive(&source, output, clean, force);
+                return build::build_archive(&sources, output, clean, fast, level, force);
             }
             Commands::Check { file, sha256, md5 } => {
                 return verify_integrity(&file, sha256.as_deref(), md5.as_deref(), true);
+            }
+            Commands::Undo => {
+                return undo::run_undo();
+            }
+            Commands::Diff {
+                archive,
+                target_dir,
+                clean_os,
+                wrap,
+            } => {
+                return diff::run_diff(&archive, target_dir.as_deref(), clean_os, wrap);
             }
         }
     }
@@ -88,7 +105,12 @@ fn run() -> anyhow::Result<()> {
 
     if cli.interactive {
         for arch in &archives {
-            process_single_archive(arch, &cli, &base_out, glob_set.as_ref(), true)?;
+            if let Some(report) =
+                process_single_archive(arch, &cli, &base_out, glob_set.as_ref(), true)?
+            {
+                let _ = undo::save_undo_record(&report.undo_record);
+                print_single_report(&report);
+            }
         }
         return Ok(());
     }
@@ -97,6 +119,7 @@ fn run() -> anyhow::Result<()> {
         if let Some(report) =
             process_single_archive(&archives[0], &cli, &base_out, glob_set.as_ref(), false)?
         {
+            let _ = undo::save_undo_record(&report.undo_record);
             print_single_report(&report);
         }
         return Ok(());
@@ -118,6 +141,11 @@ fn run() -> anyhow::Result<()> {
 
     println!("\n{}", "Extraction summary:".bold());
     let mut had_error = false;
+    let mut batch_undo = undo::UndoRecord {
+        archive: PathBuf::from(format!("{} archives", archives.len())),
+        ..Default::default()
+    };
+
     for (arch, res) in results {
         match res {
             Ok(Some(report)) => {
@@ -129,6 +157,12 @@ fn run() -> anyhow::Result<()> {
                     report.files_extracted,
                     short_kind(&report.kind)
                 );
+                batch_undo
+                    .created_dirs
+                    .extend(report.undo_record.created_dirs);
+                batch_undo
+                    .created_files
+                    .extend(report.undo_record.created_files);
             }
             Ok(None) => {
                 println!("  {} {} (skipped)", "-".dimmed(), arch.display());
@@ -138,6 +172,11 @@ fn run() -> anyhow::Result<()> {
                 println!("  {} {}: {}", "✗".red().bold(), arch.display(), e);
             }
         }
+    }
+
+    if !cli.dry_run && (!batch_undo.created_files.is_empty() || !batch_undo.created_dirs.is_empty())
+    {
+        let _ = undo::save_undo_record(&batch_undo);
     }
 
     if had_error {
@@ -170,6 +209,7 @@ fn build_glob_set(patterns: &[String]) -> anyhow::Result<Option<GlobSet>> {
     let mut builder = GlobSetBuilder::new();
     for pat in patterns {
         builder.add(Glob::new(pat)?);
+
         if !pat.contains('/') {
             builder.add(Glob::new(&format!("**/{}", pat))?);
         }
@@ -225,10 +265,8 @@ fn process_single_archive(
             Some(s) => Some(s),
             None => return Ok(None),
         }
-    } else if let Some(gs) = glob_set {
-        Some(filter_by_glob(&entries, gs))
     } else {
-        None
+        glob_set.map(|gs| filter_by_glob(&entries, gs))
     };
 
     if let Some(ref sel) = selected {
@@ -243,16 +281,34 @@ fn process_single_archive(
     }
 
     let plan = classify_structure(&entries, cli.clean_os, cli.wrap);
-    let report = extract_archive(
-        arch,
-        &entries,
-        &plan,
-        base_out,
-        selected.as_ref(),
-        cli.force,
-        cli.clean_os,
-        cli.fix_perms,
-    )?;
+
+    if cli.dry_run {
+        let dest = preview_destination(arch, &entries, &plan, base_out, cli.force, cli.clean_os)?;
+        let file_count = match &selected {
+            Some(s) => s.len(),
+            None => entries.iter().filter(|e| !e.is_dir).count(),
+        };
+        println!(
+            "{} [DRY RUN] {} → {} ({} files, {})",
+            "ℹ".blue().bold(),
+            arch.display(),
+            dest.display().to_string().cyan(),
+            file_count,
+            short_kind(&plan.kind)
+        );
+        return Ok(None);
+    }
+
+    let report = extract_archive(ExtractOptions {
+        archive_path: arch,
+        entries: &entries,
+        plan: &plan,
+        base_output_dir: base_out,
+        selected_paths: selected.as_ref(),
+        force: cli.force,
+        clean_os: cli.clean_os,
+        fix_perms: cli.fix_perms,
+    })?;
 
     if cli.remove_source {
         fs::remove_file(arch)?;

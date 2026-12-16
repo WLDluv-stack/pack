@@ -1,5 +1,7 @@
+use crate::encoding::{decode_zip_name, repair_mojibake_str};
 use crate::inspect::{apply_strip_levels, StructureKind, StructurePlan};
 use crate::security::{fix_permissions, is_os_junk, resolve_collision, validate_safe_path};
+use crate::undo::UndoRecord;
 use anyhow::{bail, Context, Result};
 use bzip2::read::BzDecoder;
 use flate2::read::GzDecoder;
@@ -23,8 +25,23 @@ pub enum ArchiveFormat {
     TarBz2,
     TarXz,
     TarZst,
+    SingleGz,
+    SingleBz2,
+    SingleXz,
+    SingleZst,
     SevenZip,
     Rar,
+}
+
+pub struct ExtractOptions<'a> {
+    pub archive_path: &'a Path,
+    pub entries: &'a [ArchiveEntry],
+    pub plan: &'a StructurePlan,
+    pub base_output_dir: &'a Path,
+    pub selected_paths: Option<&'a HashSet<PathBuf>>,
+    pub force: bool,
+    pub clean_os: bool,
+    pub fix_perms: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +60,7 @@ pub struct ExtractionReport {
     pub destination: PathBuf,
     pub files_extracted: usize,
     pub kind: StructureKind,
+    pub undo_record: UndoRecord,
 }
 
 const COMPOUND_EXTS: &[&str] = &[
@@ -60,6 +78,21 @@ const COMPOUND_EXTS: &[&str] = &[
     ".tar",
     ".7z",
     ".rar",
+    ".apk",
+    ".jar",
+    ".whl",
+    ".epub",
+    ".docx",
+    ".odt",
+    ".xlsx",
+    ".pptx",
+    ".xpi",
+    ".vsix",
+    ".nupkg",
+    ".gz",
+    ".bz2",
+    ".xz",
+    ".zst",
 ];
 
 pub fn normalize_base_name(path: &Path) -> String {
@@ -80,13 +113,120 @@ pub fn normalize_base_name(path: &Path) -> String {
         .unwrap_or(file_name)
 }
 
+fn is_tar_stream(path: &Path, kind: ArchiveFormat) -> bool {
+    let file = match File::open(path) {
+        Ok(f) => f,
+        Err(_) => return true,
+    };
+    let mut reader = match open_tar_reader(file, kind) {
+        Ok(r) => r,
+        Err(_) => return true,
+    };
+    let mut header = [0u8; 512];
+    let mut total = 0;
+    while total < 512 {
+        match reader.read(&mut header[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(_) => return false,
+        }
+    }
+    if total >= 262 && &header[257..262] == b"ustar" {
+        return true;
+    }
+
+    if total == 512 {
+        let stored = std::str::from_utf8(&header[148..156])
+            .ok()
+            .and_then(|s| u32::from_str_radix(s.trim_matches(|c: char| c == '\0' || c == ' '), 8).ok());
+        if let Some(expected) = stored {
+            let sum: u32 = header
+                .iter()
+                .enumerate()
+                .map(|(i, &b)| if (148..156).contains(&i) { 32 } else { b as u32 })
+                .sum();
+            return sum == expected;
+        }
+    }
+    false
+}
+
+fn detect_format_by_magic(path: &Path) -> Option<ArchiveFormat> {
+    let mut f = File::open(path).ok()?;
+    let mut buf = [0u8; 265];
+    let n = f.read(&mut buf).ok()?;
+    if n >= 4
+        && (buf[..4] == [0x50, 0x4B, 0x03, 0x04]
+            || buf[..4] == [0x50, 0x4B, 0x05, 0x06]
+            || buf[..4] == [0x50, 0x4B, 0x07, 0x08])
+    {
+        return Some(ArchiveFormat::Zip);
+    }
+    if n >= 6 && buf[..6] == [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00] {
+        return Some(if is_tar_stream(path, ArchiveFormat::TarXz) {
+            ArchiveFormat::TarXz
+        } else {
+            ArchiveFormat::SingleXz
+        });
+    }
+    if n >= 4 && buf[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+        return Some(if is_tar_stream(path, ArchiveFormat::TarZst) {
+            ArchiveFormat::TarZst
+        } else {
+            ArchiveFormat::SingleZst
+        });
+    }
+    if n >= 3 && buf[..3] == [0x42, 0x5A, 0x68] {
+        return Some(if is_tar_stream(path, ArchiveFormat::TarBz2) {
+            ArchiveFormat::TarBz2
+        } else {
+            ArchiveFormat::SingleBz2
+        });
+    }
+    if n >= 2 && buf[..2] == [0x1F, 0x8B] {
+        return Some(if is_tar_stream(path, ArchiveFormat::TarGz) {
+            ArchiveFormat::TarGz
+        } else {
+            ArchiveFormat::SingleGz
+        });
+    }
+    if n >= 6 && buf[..6] == [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C] {
+        return Some(ArchiveFormat::SevenZip);
+    }
+    if n >= 6 && buf[..6] == [0x52, 0x61, 0x72, 0x21, 0x1A, 0x07] {
+        return Some(ArchiveFormat::Rar);
+    }
+    if n >= 262 && &buf[257..262] == b"ustar" {
+        return Some(ArchiveFormat::Tar);
+    }
+    None
+}
+
 pub fn detect_format(path: &Path) -> Result<ArchiveFormat> {
+    if path.is_file() {
+        if let Some(fmt) = detect_format_by_magic(path) {
+            return Ok(fmt);
+        }
+    }
+
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
 
-    if name.ends_with(".zip") {
+    if name.ends_with(".zip")
+        || name.ends_with(".apk")
+        || name.ends_with(".jar")
+        || name.ends_with(".whl")
+        || name.ends_with(".epub")
+        || name.ends_with(".docx")
+        || name.ends_with(".odt")
+        || name.ends_with(".xlsx")
+        || name.ends_with(".pptx")
+        || name.ends_with(".xpi")
+        || name.ends_with(".vsix")
+        || name.ends_with(".nupkg")
+    {
         Ok(ArchiveFormat::Zip)
     } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         Ok(ArchiveFormat::TarGz)
@@ -98,6 +238,14 @@ pub fn detect_format(path: &Path) -> Result<ArchiveFormat> {
         Ok(ArchiveFormat::TarZst)
     } else if name.ends_with(".tar") {
         Ok(ArchiveFormat::Tar)
+    } else if name.ends_with(".gz") {
+        Ok(ArchiveFormat::SingleGz)
+    } else if name.ends_with(".bz2") {
+        Ok(ArchiveFormat::SingleBz2)
+    } else if name.ends_with(".xz") {
+        Ok(ArchiveFormat::SingleXz)
+    } else if name.ends_with(".zst") {
+        Ok(ArchiveFormat::SingleZst)
     } else if name.ends_with(".7z") {
         Ok(ArchiveFormat::SevenZip)
     } else if name.ends_with(".rar") {
@@ -131,6 +279,20 @@ pub fn list_entries(path: &Path) -> Result<Vec<ArchiveEntry>> {
         | ArchiveFormat::TarBz2
         | ArchiveFormat::TarXz
         | ArchiveFormat::TarZst => list_tar_entries(path, fmt),
+        ArchiveFormat::SingleGz
+        | ArchiveFormat::SingleBz2
+        | ArchiveFormat::SingleXz
+        | ArchiveFormat::SingleZst => {
+            let out_name = normalize_base_name(path);
+            let comp_size = fs::metadata(path).map(|m| m.len()).ok();
+            Ok(vec![ArchiveEntry {
+                path: PathBuf::from(out_name),
+                is_dir: false,
+                uncompressed_size: comp_size.unwrap_or(0),
+                compressed_size: comp_size,
+                mode: None,
+            }])
+        }
         ArchiveFormat::SevenZip | ArchiveFormat::Rar => list_7z_entries(path, fmt),
     }
 }
@@ -143,9 +305,10 @@ fn list_zip_entries(path: &Path) -> Result<Vec<ArchiveEntry>> {
     let mut entries = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
         let item = archive.by_index(i)?;
-        let is_dir = item.is_dir() || item.name().ends_with('/');
+        let decoded_name = decode_zip_name(item.name_raw());
+        let is_dir = item.is_dir() || decoded_name.ends_with('/');
         entries.push(ArchiveEntry {
-            path: PathBuf::from(item.name()),
+            path: PathBuf::from(decoded_name),
             is_dir,
             uncompressed_size: item.size(),
             compressed_size: Some(item.compressed_size()),
@@ -155,14 +318,14 @@ fn list_zip_entries(path: &Path) -> Result<Vec<ArchiveEntry>> {
     Ok(entries)
 }
 
-fn open_tar_reader<'a>(file: File, fmt: ArchiveFormat) -> Result<Box<dyn Read + 'a>> {
+pub fn open_tar_reader<'a>(file: File, fmt: ArchiveFormat) -> Result<Box<dyn Read + 'a>> {
     let buf = BufReader::new(file);
     let reader: Box<dyn Read> = match fmt {
         ArchiveFormat::Tar => Box::new(buf),
-        ArchiveFormat::TarGz => Box::new(GzDecoder::new(buf)),
-        ArchiveFormat::TarBz2 => Box::new(BzDecoder::new(buf)),
-        ArchiveFormat::TarXz => Box::new(XzDecoder::new(buf)),
-        ArchiveFormat::TarZst => Box::new(ZstdDecoder::new(buf)?),
+        ArchiveFormat::TarGz | ArchiveFormat::SingleGz => Box::new(GzDecoder::new(buf)),
+        ArchiveFormat::TarBz2 | ArchiveFormat::SingleBz2 => Box::new(BzDecoder::new(buf)),
+        ArchiveFormat::TarXz | ArchiveFormat::SingleXz => Box::new(XzDecoder::new(buf)),
+        ArchiveFormat::TarZst | ArchiveFormat::SingleZst => Box::new(ZstdDecoder::new(buf)?),
         _ => unreachable!(),
     };
     Ok(reader)
@@ -176,7 +339,7 @@ fn list_tar_entries(path: &Path, fmt: ArchiveFormat) -> Result<Vec<ArchiveEntry>
     let mut entries = Vec::new();
     for entry_res in archive.entries()? {
         let entry = entry_res?;
-        let entry_path = entry.path()?.into_owned();
+        let entry_path = PathBuf::from(repair_mojibake_str(&entry.path()?.to_string_lossy()));
         let header = entry.header();
         let is_dir = header.entry_type().is_dir();
         let size = header.size().unwrap_or(0);
@@ -262,7 +425,7 @@ fn parse_7z_slt(stdout: &str) -> Result<Vec<ArchiveEntry>> {
                        cur_is_dir: &mut bool| {
         if let Some(p) = cur_path.take() {
             entries.push(ArchiveEntry {
-                path: PathBuf::from(p.replace('\\', "/")),
+                path: PathBuf::from(repair_mojibake_str(&p.replace('\\', "/"))),
                 is_dir: *cur_is_dir,
                 uncompressed_size: *cur_size,
                 compressed_size: *cur_packed,
@@ -334,7 +497,6 @@ impl DestMapper {
         if plan.wrap_in_folder {
             let base_name = normalize_base_name(archive_path);
             let target = resolve_collision(&base_output_dir.join(&base_name), force);
-            fs::create_dir_all(&target)?;
             return Ok(Self {
                 display_destination: target.clone(),
                 dest_root: target,
@@ -415,59 +577,146 @@ impl DestMapper {
     }
 }
 
-pub fn extract_archive(
+fn ensure_dir_tracked(dir: &Path, undo: &mut UndoRecord) -> Result<()> {
+    if dir.as_os_str().is_empty() || dir.exists() {
+        return Ok(());
+    }
+
+    let mut missing = Vec::new();
+    let mut cur = Some(dir);
+    while let Some(p) = cur {
+        if p.as_os_str().is_empty() || p.exists() {
+            break;
+        }
+        missing.push(p.to_path_buf());
+        cur = p.parent();
+    }
+    fs::create_dir_all(dir)?;
+    for p in missing.into_iter().rev() {
+        undo.created_dirs.push(p);
+    }
+    Ok(())
+}
+
+pub fn preview_destination(
     archive_path: &Path,
     entries: &[ArchiveEntry],
     plan: &StructurePlan,
     base_output_dir: &Path,
-    selected_paths: Option<&HashSet<PathBuf>>,
     force: bool,
     clean_os: bool,
-    fix_perms: bool,
-) -> Result<ExtractionReport> {
-    let fmt = detect_format(archive_path)?;
-    if fmt == ArchiveFormat::Zip {
-        validate_zip_symlinks(archive_path)?;
-    }
-    fs::create_dir_all(base_output_dir)?;
+) -> Result<PathBuf> {
     let mapper = DestMapper::new(archive_path, entries, plan, base_output_dir, force, clean_os)?;
+    Ok(mapper.display_destination)
+}
+
+pub fn extract_archive(opts: ExtractOptions<'_>) -> Result<ExtractionReport> {
+    let fmt = detect_format(opts.archive_path)?;
+    if fmt == ArchiveFormat::Zip {
+        validate_zip_symlinks(opts.archive_path)?;
+    }
+    fs::create_dir_all(opts.base_output_dir)?;
+    let mapper = DestMapper::new(
+        opts.archive_path,
+        opts.entries,
+        opts.plan,
+        opts.base_output_dir,
+        opts.force,
+        opts.clean_os,
+    )?;
+    let mut undo = UndoRecord {
+        archive: opts.archive_path.to_path_buf(),
+        ..Default::default()
+    };
+    if opts.plan.wrap_in_folder {
+        ensure_dir_tracked(&mapper.dest_root, &mut undo)?;
+    }
 
     let files_extracted = match fmt {
         ArchiveFormat::Zip => extract_zip(
-            archive_path,
+            opts.archive_path,
             &mapper,
-            selected_paths,
-            clean_os,
-            fix_perms,
+            opts.selected_paths,
+            opts.clean_os,
+            opts.fix_perms,
+            &mut undo,
         )?,
         ArchiveFormat::Tar
         | ArchiveFormat::TarGz
         | ArchiveFormat::TarBz2
         | ArchiveFormat::TarXz
         | ArchiveFormat::TarZst => extract_tar(
-            archive_path,
+            opts.archive_path,
             fmt,
             &mapper,
-            selected_paths,
-            clean_os,
-            fix_perms,
+            opts.selected_paths,
+            opts.clean_os,
+            opts.fix_perms,
+            &mut undo,
+        )?,
+        ArchiveFormat::SingleGz
+        | ArchiveFormat::SingleBz2
+        | ArchiveFormat::SingleXz
+        | ArchiveFormat::SingleZst => extract_single_compressed(
+            opts.archive_path,
+            fmt,
+            &mapper,
+            opts.selected_paths,
+            opts.clean_os,
+            opts.fix_perms,
+            &mut undo,
         )?,
         ArchiveFormat::SevenZip | ArchiveFormat::Rar => extract_external(
-            archive_path,
+            opts.archive_path,
             fmt,
             &mapper,
-            selected_paths,
-            clean_os,
-            fix_perms,
+            opts.selected_paths,
+            opts.clean_os,
+            opts.fix_perms,
+            &mut undo,
         )?,
     };
 
     Ok(ExtractionReport {
-        archive: archive_path.to_path_buf(),
+        archive: opts.archive_path.to_path_buf(),
         destination: mapper.display_destination,
         files_extracted,
-        kind: plan.kind.clone(),
+        kind: opts.plan.kind.clone(),
+        undo_record: undo,
     })
+}
+
+fn extract_single_compressed(
+    archive_path: &Path,
+    fmt: ArchiveFormat,
+    mapper: &DestMapper,
+    selected_paths: Option<&HashSet<PathBuf>>,
+    clean_os: bool,
+    fix_perms: bool,
+    undo: &mut UndoRecord,
+) -> Result<usize> {
+    let out_name = PathBuf::from(normalize_base_name(archive_path));
+    let safe = match should_skip_entry(&out_name, selected_paths, clean_os)? {
+        Some(s) => s,
+        None => return Ok(0),
+    };
+    let target = match mapper.map_path(&safe) {
+        Some(t) => t,
+        None => return Ok(0),
+    };
+    if let Some(parent) = target.parent() {
+        ensure_dir_tracked(parent, undo)?;
+    }
+    let file = File::open(archive_path)?;
+    let mut reader = open_tar_reader(file, fmt)?;
+    let mut out = File::create(&target)?;
+    io::copy(&mut reader, &mut out)?;
+    drop(out);
+    if fix_perms {
+        fix_permissions(&target, false, None);
+    }
+    undo.created_files.push(target);
+    Ok(1)
 }
 
 fn should_skip_entry(
@@ -503,7 +752,7 @@ fn validate_zip_symlinks(archive_path: &Path) -> Result<()> {
         if !is_symlink_mode(item.unix_mode()) {
             continue;
         }
-        let raw_path = PathBuf::from(item.name());
+        let raw_path = PathBuf::from(decode_zip_name(item.name_raw()));
         let mut target_bytes = Vec::new();
         item.by_ref()
             .take(64 * 1024)
@@ -528,6 +777,7 @@ fn extract_zip(
     selected_paths: Option<&HashSet<PathBuf>>,
     clean_os: bool,
     fix_perms: bool,
+    undo: &mut UndoRecord,
 ) -> Result<usize> {
     let file = File::open(archive_path)?;
     let mut archive = ZipArchive::new(BufReader::new(file))?;
@@ -535,8 +785,9 @@ fn extract_zip(
 
     for i in 0..archive.len() {
         let mut item = archive.by_index(i)?;
-        let raw_path = PathBuf::from(item.name());
-        let is_dir = item.is_dir() || item.name().ends_with('/');
+        let decoded = decode_zip_name(item.name_raw());
+        let is_dir = item.is_dir() || decoded.ends_with('/');
+        let raw_path = PathBuf::from(decoded);
         let orig_mode = item.unix_mode();
 
         let safe = match should_skip_entry(&raw_path, selected_paths, clean_os)? {
@@ -554,13 +805,13 @@ fn extract_zip(
         };
 
         if is_dir {
-            fs::create_dir_all(&target)?;
+            ensure_dir_tracked(&target, undo)?;
             if fix_perms {
                 fix_permissions(&target, true, orig_mode);
             }
         } else {
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+                ensure_dir_tracked(parent, undo)?;
             }
             let mut out = File::create(&target)?;
             io::copy(&mut item, &mut out)?;
@@ -568,6 +819,7 @@ fn extract_zip(
             if fix_perms {
                 fix_permissions(&target, false, orig_mode);
             }
+            undo.created_files.push(target);
             count += 1;
         }
     }
@@ -582,6 +834,7 @@ fn extract_tar(
     selected_paths: Option<&HashSet<PathBuf>>,
     clean_os: bool,
     fix_perms: bool,
+    undo: &mut UndoRecord,
 ) -> Result<usize> {
     let file = File::open(archive_path)?;
     let reader = open_tar_reader(file, fmt)?;
@@ -590,7 +843,7 @@ fn extract_tar(
 
     for entry_res in archive.entries()? {
         let mut entry = entry_res?;
-        let raw_path = entry.path()?.into_owned();
+        let raw_path = PathBuf::from(repair_mojibake_str(&entry.path()?.to_string_lossy()));
         let entry_type = entry.header().entry_type();
         let is_dir = entry_type.is_dir();
         let orig_mode = entry.header().mode().ok();
@@ -620,13 +873,13 @@ fn extract_tar(
         };
 
         if is_dir {
-            fs::create_dir_all(&target)?;
+            ensure_dir_tracked(&target, undo)?;
             if fix_perms {
                 fix_permissions(&target, true, orig_mode);
             }
         } else {
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+                ensure_dir_tracked(parent, undo)?;
             }
             let mut out = File::create(&target)?;
             io::copy(&mut entry, &mut out)?;
@@ -634,6 +887,7 @@ fn extract_tar(
             if fix_perms {
                 fix_permissions(&target, false, orig_mode);
             }
+            undo.created_files.push(target);
             count += 1;
         }
     }
@@ -648,6 +902,7 @@ fn extract_external(
     selected_paths: Option<&HashSet<PathBuf>>,
     clean_os: bool,
     fix_perms: bool,
+    undo: &mut UndoRecord,
 ) -> Result<usize> {
     let tmp = TempDir::new()?;
     let tmp_path = tmp.path();
@@ -707,18 +962,19 @@ fn extract_external(
         };
 
         if is_dir {
-            fs::create_dir_all(&target)?;
+            ensure_dir_tracked(&target, undo)?;
             if fix_perms {
                 fix_permissions(&target, true, None);
             }
         } else {
             if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
+                ensure_dir_tracked(parent, undo)?;
             }
             fs::copy(dent.path(), &target)?;
             if fix_perms {
                 fix_permissions(&target, false, None);
             }
+            undo.created_files.push(target);
             count += 1;
         }
     }

@@ -8,14 +8,17 @@ use flate2::write::GzEncoder;
 use flate2::Compression as GzCompression;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::fs::{self, File};
-use std::io::BufWriter;
+use std::io::{self, BufWriter};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 use tar::Builder as TarBuilder;
 use walkdir::WalkDir;
 use xz2::write::XzEncoder;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 use zstd::stream::write::Encoder as ZstdEncoder;
+
+const IO_BUF_SIZE: usize = 256 * 1024;
 
 const CLEAN_DIRS: &[&str] = &[
     ".git",
@@ -65,23 +68,69 @@ fn load_packignore(source_dir: &Path) -> Option<Gitignore> {
     builder.build().ok()
 }
 
+fn detect_output_format(out_path: &Path) -> Result<ArchiveFormat> {
+    let name = out_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    if name.ends_with(".zip") {
+        Ok(ArchiveFormat::Zip)
+    } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+        Ok(ArchiveFormat::TarGz)
+    } else if name.ends_with(".tar.bz2") || name.ends_with(".tbz2") || name.ends_with(".tbz") {
+        Ok(ArchiveFormat::TarBz2)
+    } else if name.ends_with(".tar.xz") || name.ends_with(".txz") {
+        Ok(ArchiveFormat::TarXz)
+    } else if name.ends_with(".tar.zst") || name.ends_with(".tar.zstd") || name.ends_with(".tzst") {
+        Ok(ArchiveFormat::TarZst)
+    } else if name.ends_with(".tar") {
+        Ok(ArchiveFormat::Tar)
+    } else if name.ends_with(".gz") {
+        Ok(ArchiveFormat::SingleGz)
+    } else if name.ends_with(".bz2") {
+        Ok(ArchiveFormat::SingleBz2)
+    } else if name.ends_with(".xz") {
+        Ok(ArchiveFormat::SingleXz)
+    } else if name.ends_with(".zst") {
+        Ok(ArchiveFormat::SingleZst)
+    } else {
+        detect_format(out_path)
+    }
+}
+
 pub fn build_archive(
-    source: &Path,
+    sources: &[PathBuf],
     output: Option<PathBuf>,
     clean_profile: bool,
+    fast: bool,
+    level: Option<u32>,
     force: bool,
 ) -> Result<()> {
-    if !source.exists() {
-        bail!("Source path does not exist: {}", source.display());
+    let start = Instant::now();
+    if sources.is_empty() {
+        bail!("At least one source file or folder is required.");
     }
 
-    let source_abs = fs::canonicalize(source)?;
-    let root_name = source_abs
+    for s in sources {
+        if !s.exists() {
+            bail!("Source path does not exist: {}", s.display());
+        }
+    }
+
+    let first_abs = fs::canonicalize(&sources[0])?;
+    let default_stem = first_abs
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "archive".to_string());
 
-    let out_path = output.unwrap_or_else(|| PathBuf::from(format!("{}.tar.gz", root_name)));
+    let out_path = output.unwrap_or_else(|| {
+        if fast {
+            PathBuf::from(format!("{}.tar.zst", default_stem))
+        } else {
+            PathBuf::from(format!("{}.tar.gz", default_stem))
+        }
+    });
 
     if out_path.exists() && !force {
         bail!(
@@ -90,16 +139,34 @@ pub fn build_archive(
         );
     }
 
-    let fmt = detect_format(&out_path)?;
+    let fmt = detect_output_format(&out_path)?;
     if matches!(fmt, ArchiveFormat::SevenZip | ArchiveFormat::Rar) {
-        bail!("pack build supports .zip, .tar, .tar.gz/.tgz, .tar.bz2, .tar.xz, and .tar.zst");
+        bail!("pack build supports .zip, .tar, .tar.gz/.tgz, .tar.bz2, .tar.xz, .tar.zst, and single-file .gz/.bz2/.xz/.zst");
     }
 
-    let packignore = if source_abs.is_dir() {
-        load_packignore(&source_abs)
-    } else {
-        None
-    };
+    let eff_level = level.map(|l| l.clamp(1, 9)).unwrap_or(if fast { 1 } else { 6 });
+
+    if matches!(
+        fmt,
+        ArchiveFormat::SingleGz
+            | ArchiveFormat::SingleBz2
+            | ArchiveFormat::SingleXz
+            | ArchiveFormat::SingleZst
+    ) {
+        if sources.len() != 1 || !first_abs.is_file() {
+            bail!("Single-file formats (.gz, .bz2, .xz, .zst) require a single input file. Use .tar.gz or .tar.zst for folders or multiple files.");
+        }
+        write_single_compressed(&first_abs, &out_path, fmt, eff_level)?;
+        let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+        println!(
+            "{} Created {} ({}) in {:.2}s",
+            "✓".green().bold(),
+            out_path.display().to_string().bold(),
+            format_bytes(out_size),
+            start.elapsed().as_secs_f64()
+        );
+        return Ok(());
+    }
 
     let out_abs = if out_path.is_absolute() {
         out_path.clone()
@@ -110,11 +177,22 @@ pub fn build_archive(
     let mut files_to_pack: Vec<(PathBuf, PathBuf, bool)> = Vec::new();
     let mut skipped_count = 0usize;
 
-    if source_abs.is_file() {
-        files_to_pack.push((source_abs.clone(), PathBuf::from(&root_name), false));
-    } else {
-        let walker = WalkDir::new(&source_abs).into_iter();
-        for entry_res in walker {
+    for source in sources {
+        let source_abs = fs::canonicalize(source)?;
+        let root_name = source_abs
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "archive".to_string());
+
+        if source_abs.is_file() {
+            if source_abs != out_abs {
+                files_to_pack.push((source_abs, PathBuf::from(&root_name), false));
+            }
+            continue;
+        }
+
+        let packignore = load_packignore(&source_abs);
+        for entry_res in WalkDir::new(&source_abs) {
             let entry = entry_res?;
             let abs = entry.path().to_path_buf();
             if abs == out_abs {
@@ -146,32 +224,70 @@ pub fn build_archive(
     let file_count = files_to_pack.iter().filter(|(_, _, d)| !d).count();
 
     match fmt {
-        ArchiveFormat::Zip => write_zip(&out_path, &files_to_pack)?,
+        ArchiveFormat::Zip => write_zip(&out_path, &files_to_pack, eff_level)?,
         ArchiveFormat::Tar
         | ArchiveFormat::TarGz
         | ArchiveFormat::TarBz2
         | ArchiveFormat::TarXz
-        | ArchiveFormat::TarZst => write_tar(&out_path, fmt, &files_to_pack)?,
+        | ArchiveFormat::TarZst => write_tar(&out_path, fmt, &files_to_pack, eff_level)?,
         _ => unreachable!(),
     }
 
     let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
     println!(
-        "{} Created {} ({} files, {}, {} skipped)",
+        "{} Created {} ({} files, {}, {} skipped) in {:.2}s",
         "✓".green().bold(),
         out_path.display().to_string().bold(),
         file_count,
         format_bytes(out_size),
-        skipped_count
+        skipped_count,
+        start.elapsed().as_secs_f64()
     );
 
     Ok(())
 }
 
-fn write_zip(out_path: &Path, items: &[(PathBuf, PathBuf, bool)]) -> Result<()> {
+fn write_single_compressed(
+    src_file: &Path,
+    out_path: &Path,
+    fmt: ArchiveFormat,
+    level: u32,
+) -> Result<()> {
+    let mut input = File::open(src_file)?;
+    let out_file = File::create(out_path)
+        .with_context(|| format!("Failed to create {}", out_path.display()))?;
+    let buf = BufWriter::with_capacity(IO_BUF_SIZE, out_file);
+
+    match fmt {
+        ArchiveFormat::SingleGz => {
+            let mut enc = GzEncoder::new(buf, GzCompression::new(level));
+            io::copy(&mut input, &mut enc)?;
+            enc.finish()?;
+        }
+        ArchiveFormat::SingleBz2 => {
+            let mut enc = BzEncoder::new(buf, BzCompression::new(level));
+            io::copy(&mut input, &mut enc)?;
+            enc.finish()?;
+        }
+        ArchiveFormat::SingleXz => {
+            let mut enc = XzEncoder::new(buf, level);
+            io::copy(&mut input, &mut enc)?;
+            enc.finish()?;
+        }
+        ArchiveFormat::SingleZst => {
+            let mut enc = ZstdEncoder::new(buf, level as i32)?;
+            io::copy(&mut input, &mut enc)?;
+            enc.finish()?;
+        }
+        _ => unreachable!(),
+    }
+    Ok(())
+}
+
+fn write_zip(out_path: &Path, items: &[(PathBuf, PathBuf, bool)], level: u32) -> Result<()> {
     let file = File::create(out_path)
         .with_context(|| format!("Failed to create {}", out_path.display()))?;
-    let mut zip = ZipWriter::new(BufWriter::new(file));
+    let mut zip = ZipWriter::new(BufWriter::with_capacity(IO_BUF_SIZE, file));
 
     for (abs, rel, is_dir) in items {
         let name = rel.to_string_lossy().replace('\\', "/");
@@ -179,10 +295,12 @@ fn write_zip(out_path: &Path, items: &[(PathBuf, PathBuf, bool)]) -> Result<()> 
             let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
             zip.add_directory(format!("{}/", name), opts)?;
         } else {
-            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+            let opts = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated)
+                .compression_level(Some(level as i64));
             zip.start_file(name, opts)?;
             let mut f = File::open(abs)?;
-            std::io::copy(&mut f, &mut zip)?;
+            io::copy(&mut f, &mut zip)?;
         }
     }
 
@@ -194,15 +312,16 @@ fn write_tar(
     out_path: &Path,
     fmt: ArchiveFormat,
     items: &[(PathBuf, PathBuf, bool)],
+    level: u32,
 ) -> Result<()> {
     let file = File::create(out_path)
         .with_context(|| format!("Failed to create {}", out_path.display()))?;
-    let buf = BufWriter::new(file);
+    let buf = BufWriter::with_capacity(IO_BUF_SIZE, file);
 
     match fmt {
         ArchiveFormat::Tar => append_to_tar(TarBuilder::new(buf), items),
         ArchiveFormat::TarGz => {
-            let enc = GzEncoder::new(buf, GzCompression::default());
+            let enc = GzEncoder::new(buf, GzCompression::new(level));
             let mut builder = TarBuilder::new(enc);
             append_to_tar_ref(&mut builder, items)?;
             let enc = builder.into_inner()?;
@@ -210,7 +329,7 @@ fn write_tar(
             Ok(())
         }
         ArchiveFormat::TarBz2 => {
-            let enc = BzEncoder::new(buf, BzCompression::default());
+            let enc = BzEncoder::new(buf, BzCompression::new(level));
             let mut builder = TarBuilder::new(enc);
             append_to_tar_ref(&mut builder, items)?;
             let enc = builder.into_inner()?;
@@ -218,7 +337,7 @@ fn write_tar(
             Ok(())
         }
         ArchiveFormat::TarXz => {
-            let enc = XzEncoder::new(buf, 6);
+            let enc = XzEncoder::new(buf, level);
             let mut builder = TarBuilder::new(enc);
             append_to_tar_ref(&mut builder, items)?;
             let enc = builder.into_inner()?;
@@ -226,7 +345,7 @@ fn write_tar(
             Ok(())
         }
         ArchiveFormat::TarZst => {
-            let enc = ZstdEncoder::new(buf, 3)?;
+            let enc = ZstdEncoder::new(buf, level as i32)?;
             let mut builder = TarBuilder::new(enc);
             append_to_tar_ref(&mut builder, items)?;
             let enc = builder.into_inner()?;
@@ -237,7 +356,7 @@ fn write_tar(
     }
 }
 
-fn append_to_tar<W: std::io::Write>(
+fn append_to_tar<W: io::Write>(
     mut builder: TarBuilder<W>,
     items: &[(PathBuf, PathBuf, bool)],
 ) -> Result<()> {
@@ -246,7 +365,7 @@ fn append_to_tar<W: std::io::Write>(
     Ok(())
 }
 
-fn append_to_tar_ref<W: std::io::Write>(
+fn append_to_tar_ref<W: io::Write>(
     builder: &mut TarBuilder<W>,
     items: &[(PathBuf, PathBuf, bool)],
 ) -> Result<()> {

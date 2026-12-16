@@ -16,13 +16,17 @@ A terminal archive extractor and packer written in Rust. Before extracting anyth
 - **Selective extraction:** use glob patterns (`-p "*.pdf"`, repeatable), an interactive terminal selector (`-i`), or patterns passed after the archive.
 - **Automatic cleanup:** ignores operating-system junk (`__MACOSX`, `.DS_Store`, `Thumbs.db`, `._*`) and fixes broken Windows permissions (777 → 644); both can be disabled with `--clean-os false` and `--fix-perms false`.
 - **Never overwrites by default:** if the destination already exists, it is renamed to `name (1)`; use `-f` to overwrite. With `--rm`, the original archive is deleted only if extraction succeeds.
-- **Packing (`build`):** creates `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, or `.tar.zst` archives while respecting a `.packignore` file (`.gitignore`-style syntax) or the `--clean` profile, which skips `.git`, `node_modules`, `target`, `__pycache__`, binaries, and operating-system junk.
+- **Packing (`build`):** creates `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, or `.tar.zst` archives from one or more files/folders (aliases: `pack c`, `pack compress`) while respecting a `.packignore` file (`.gitignore`-style syntax) or the `--clean` profile, which skips `.git`, `node_modules`, `target`, `__pycache__`, binaries, and operating-system junk. Use `--fast` for speed or `--level 1..9` to pick the compression level.
 - **Verification (`check`):** checks SHA-256 or MD5 integrity using an explicit hash or a sidecar file (`.sha256` / `.md5`). You can also verify before extracting with `--sha256` / `--md5`.
+- **Undo (`undo`):** removes only the files and empty directories created by the last extraction, leaving everything that was already there untouched.
+- **Diff (`diff`):** compares an archive against local files before overwriting, reporting which files are new, modified, or identical.
+- **Format detection by content:** archives are recognized by their magic bytes, not just the extension, so a misnamed file still extracts correctly. Single-file `.gz`, `.bz2`, `.xz`, and `.zst` are supported too.
+- **Filename encoding repair:** zip entries with legacy encodings (CP437/Latin-1 mojibake, common in old Windows zips) are decoded back to the correct names.
 - **Shell completions:** generate scripts for zsh, bash, or fish with `--completions`.
 
 ## Supported formats
 
-- **Extract and inspect:** `.zip`, `.tar`, `.tar.gz` / `.tgz`, `.tar.bz2` / `.tbz2` / `.tbz`, `.tar.xz` / `.txz`, `.tar.zst` / `.tar.zstd` / `.tzst`. Also `.7z` and `.rar` if `7z` (p7zip) or `unrar` is available in your `PATH`.
+- **Extract and inspect:** `.zip`, `.tar`, `.tar.gz` / `.tgz`, `.tar.bz2` / `.tbz2` / `.tbz`, `.tar.xz` / `.txz`, `.tar.zst` / `.tar.zstd` / `.tzst`, and single-file `.gz`, `.bz2`, `.xz`, `.zst`. Also `.7z` and `.rar` if `7z` (p7zip) or `unrar` is available in your `PATH`. The format is detected from the file content (magic bytes), so the extension doesn't have to match.
 - **Create with `build`:** `.zip`, `.tar`, `.tar.gz`, `.tar.bz2`, `.tar.xz`, and `.tar.zst` (based on the output extension).
 
 ## Installation
@@ -69,6 +73,16 @@ pack --sha256 <hash> project.zip
 pack build project
 pack build project --clean -o project.tar.gz
 pack build project -o backup.zip
+
+# Pack several sources, fast or at a chosen level (alias: pack c)
+pack c project docs -o bundle.zip --fast
+pack build project -o project.tar.zst --level 9
+
+# Compare an archive against local files before overwriting
+pack diff project.zip ~/Downloads
+
+# Undo the last extraction
+pack undo
 
 # Verify integrity (explicit hash or .sha256/.md5 sidecar)
 pack check project.tar.gz --sha256 <hash>

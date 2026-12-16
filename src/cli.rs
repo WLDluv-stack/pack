@@ -22,6 +22,9 @@ pub struct Cli {
     #[arg(short = 'l', long = "list", help = "Show internal tree structure with sizes and compression ratio without extracting")]
     pub list: bool,
 
+    #[arg(short = 'n', long = "dry-run", help = "Simulate extraction (show plan and destination without writing to disk)")]
+    pub dry_run: bool,
+
     #[arg(short = 'i', long = "interactive", help = "Interactive terminal selector to choose which files to extract")]
     pub interactive: bool,
 
@@ -64,16 +67,22 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Commands {
-    #[command(about = "Compress a folder using .packignore or the --clean profile")]
+    #[command(visible_alias = "c", alias = "compress", about = "Compress files or folders quickly (aliases: `pack c`, `pack compress`)")]
     Build {
-        #[arg(help = "Source folder or file to compress")]
-        source: PathBuf,
+        #[arg(required = true, help = "Source files or folders to compress")]
+        sources: Vec<PathBuf>,
 
-        #[arg(short = 'o', long = "output", help = "Output archive path (e.g. project.tar.gz, backup.zip). Defaults to <folder>.tar.gz")]
+        #[arg(short = 'o', long = "output", help = "Output archive path (e.g. project.tar.gz, backup.zip, archive.tar.zst)")]
         output: Option<PathBuf>,
 
         #[arg(long = "clean", help = "Clean profile: omit .git, node_modules, __pycache__, target, dist, binaries, and OS junk")]
         clean: bool,
+
+        #[arg(long = "fast", help = "Fast mode: prioritize compression speed (level 1, multithreaded when supported)")]
+        fast: bool,
+
+        #[arg(long = "level", value_name = "1..9", help = "Compression level (1 = fastest, 9 = smallest)")]
+        level: Option<u32>,
 
         #[arg(short = 'f', long = "force", help = "Overwrite output file if it already exists")]
         force: bool,
@@ -89,6 +98,24 @@ pub enum Commands {
 
         #[arg(long = "md5", help = "Expected MD5 hash")]
         md5: Option<String>,
+    },
+
+    #[command(about = "Undo the last extraction by removing only the files and empty directories it created")]
+    Undo,
+
+    #[command(about = "Compare archive contents against local files before overwriting")]
+    Diff {
+        #[arg(help = "Archive to inspect")]
+        archive: PathBuf,
+
+        #[arg(help = "Target local directory to compare against (defaults to current directory)")]
+        target_dir: Option<PathBuf>,
+
+        #[arg(long = "clean-os", default_value_t = true, action = clap::ArgAction::Set, help = "Ignore OS metadata junk (__MACOSX, .DS_Store, Thumbs.db, ._*)")]
+        clean_os: bool,
+
+        #[arg(short = 'w', long = "wrap", help = "Compare as if wrapped in a clean folder named after the archive")]
+        wrap: bool,
     },
 }
 
