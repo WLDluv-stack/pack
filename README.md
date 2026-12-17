@@ -33,6 +33,13 @@ A terminal archive extractor and packer written in Rust. Before extracting anyth
 
 **Prebuilt binary (Linux x86_64):** if you don't have Rust installed, download `pack-linux-x86_64` from the [latest release](https://github.com/WLDluv-stack/pack/releases/latest), make it executable, and put it anywhere in your `PATH`. It's a static binary (`x86_64-unknown-linux-musl`) with no dependencies.
 
+**macOS (Homebrew):**
+
+```bash
+brew tap WLDluv-stack/tap
+brew install pack
+```
+
 **From source:** requirement: **Rust** (with `cargo`). Clone the repo and build:
 
 ```bash
