@@ -22,6 +22,7 @@ A terminal archive extractor and packer written in Rust. Before extracting anyth
 - **Diff (`diff`):** compares an archive against local files before overwriting, reporting which files are new, modified, or identical.
 - **Format detection by content:** archives are recognized by their magic bytes, not just the extension, so a misnamed file still extracts correctly. Single-file `.gz`, `.bz2`, `.xz`, and `.zst` are supported too.
 - **Filename encoding repair:** zip entries with legacy encodings (CP437/Latin-1 mojibake, common in old Windows zips) are decoded back to the correct names.
+- **Progress bar for large archives:** when extracting or building more than 10 MB on an interactive terminal, a progress bar on stderr shows percent, bytes, speed, and ETA; it stays out of scripts and pipes, and `--no-progress` turns it off.
 - **Shell completions:** generate scripts for zsh, bash, or fish with `--completions`.
 
 ## Supported formats

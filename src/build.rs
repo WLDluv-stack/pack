@@ -1,3 +1,4 @@
+use crate::progress::{Progress, ProgressReader};
 use crate::archive::{detect_format, ArchiveFormat};
 use crate::security::{format_bytes, is_os_junk};
 use anyhow::{bail, Context, Result};
@@ -106,6 +107,7 @@ pub fn build_archive(
     fast: bool,
     level: Option<u32>,
     force: bool,
+    no_progress: bool,
 ) -> Result<()> {
     let start = Instant::now();
     if sources.is_empty() {
@@ -156,7 +158,10 @@ pub fn build_archive(
         if sources.len() != 1 || !first_abs.is_file() {
             bail!("Single-file formats (.gz, .bz2, .xz, .zst) require a single input file. Use .tar.gz or .tar.zst for folders or multiple files.");
         }
-        write_single_compressed(&first_abs, &out_path, fmt, eff_level)?;
+        let total = fs::metadata(&first_abs).map(|m| m.len()).unwrap_or(0);
+        let progress = Progress::new("Building", total, no_progress);
+        write_single_compressed(&first_abs, &out_path, fmt, eff_level, &progress)?;
+        progress.finish();
         let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
         println!(
             "{} Created {} ({}) in {:.2}s",
@@ -223,16 +228,24 @@ pub fn build_archive(
 
     let file_count = files_to_pack.iter().filter(|(_, _, d)| !d).count();
 
+    let total: u64 = files_to_pack
+        .iter()
+        .filter(|(_, _, d)| !d)
+        .map(|(abs, _, _)| fs::metadata(abs).map(|m| m.len()).unwrap_or(0))
+        .fold(0u64, |acc, x| acc.saturating_add(x));
+    let progress = Progress::new("Building", total, no_progress);
+
     match fmt {
-        ArchiveFormat::Zip => write_zip(&out_path, &files_to_pack, eff_level)?,
+        ArchiveFormat::Zip => write_zip(&out_path, &files_to_pack, eff_level, &progress)?,
         ArchiveFormat::Tar
         | ArchiveFormat::TarGz
         | ArchiveFormat::TarBz2
         | ArchiveFormat::TarXz
-        | ArchiveFormat::TarZst => write_tar(&out_path, fmt, &files_to_pack, eff_level)?,
+        | ArchiveFormat::TarZst => write_tar(&out_path, fmt, &files_to_pack, eff_level, &progress)?,
         _ => unreachable!(),
     }
 
+    progress.finish();
     let out_size = fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
     println!(
         "{} Created {} ({} files, {}, {} skipped) in {:.2}s",
@@ -252,8 +265,10 @@ fn write_single_compressed(
     out_path: &Path,
     fmt: ArchiveFormat,
     level: u32,
+    progress: &Progress,
 ) -> Result<()> {
-    let mut input = File::open(src_file)?;
+    let input = File::open(src_file)?;
+    let mut input = ProgressReader::new(input, progress);
     let out_file = File::create(out_path)
         .with_context(|| format!("Failed to create {}", out_path.display()))?;
     let buf = BufWriter::with_capacity(IO_BUF_SIZE, out_file);
@@ -284,7 +299,7 @@ fn write_single_compressed(
     Ok(())
 }
 
-fn write_zip(out_path: &Path, items: &[(PathBuf, PathBuf, bool)], level: u32) -> Result<()> {
+fn write_zip(out_path: &Path, items: &[(PathBuf, PathBuf, bool)], level: u32, progress: &Progress) -> Result<()> {
     let file = File::create(out_path)
         .with_context(|| format!("Failed to create {}", out_path.display()))?;
     let mut zip = ZipWriter::new(BufWriter::with_capacity(IO_BUF_SIZE, file));
@@ -299,8 +314,9 @@ fn write_zip(out_path: &Path, items: &[(PathBuf, PathBuf, bool)], level: u32) ->
                 .compression_method(CompressionMethod::Deflated)
                 .compression_level(Some(level as i64));
             zip.start_file(name, opts)?;
-            let mut f = File::open(abs)?;
-            io::copy(&mut f, &mut zip)?;
+            let f = File::open(abs)?;
+            let mut reader = ProgressReader::new(f, progress);
+            io::copy(&mut reader, &mut zip)?;
         }
     }
 
@@ -313,17 +329,18 @@ fn write_tar(
     fmt: ArchiveFormat,
     items: &[(PathBuf, PathBuf, bool)],
     level: u32,
+    progress: &Progress,
 ) -> Result<()> {
     let file = File::create(out_path)
         .with_context(|| format!("Failed to create {}", out_path.display()))?;
     let buf = BufWriter::with_capacity(IO_BUF_SIZE, file);
 
     match fmt {
-        ArchiveFormat::Tar => append_to_tar(TarBuilder::new(buf), items),
+        ArchiveFormat::Tar => append_to_tar(TarBuilder::new(buf), items, progress),
         ArchiveFormat::TarGz => {
             let enc = GzEncoder::new(buf, GzCompression::new(level));
             let mut builder = TarBuilder::new(enc);
-            append_to_tar_ref(&mut builder, items)?;
+            append_to_tar_ref(&mut builder, items, progress)?;
             let enc = builder.into_inner()?;
             enc.finish()?;
             Ok(())
@@ -331,7 +348,7 @@ fn write_tar(
         ArchiveFormat::TarBz2 => {
             let enc = BzEncoder::new(buf, BzCompression::new(level));
             let mut builder = TarBuilder::new(enc);
-            append_to_tar_ref(&mut builder, items)?;
+            append_to_tar_ref(&mut builder, items, progress)?;
             let enc = builder.into_inner()?;
             enc.finish()?;
             Ok(())
@@ -339,7 +356,7 @@ fn write_tar(
         ArchiveFormat::TarXz => {
             let enc = XzEncoder::new(buf, level);
             let mut builder = TarBuilder::new(enc);
-            append_to_tar_ref(&mut builder, items)?;
+            append_to_tar_ref(&mut builder, items, progress)?;
             let enc = builder.into_inner()?;
             enc.finish()?;
             Ok(())
@@ -347,7 +364,7 @@ fn write_tar(
         ArchiveFormat::TarZst => {
             let enc = ZstdEncoder::new(buf, level as i32)?;
             let mut builder = TarBuilder::new(enc);
-            append_to_tar_ref(&mut builder, items)?;
+            append_to_tar_ref(&mut builder, items, progress)?;
             let enc = builder.into_inner()?;
             enc.finish()?;
             Ok(())
@@ -359,8 +376,9 @@ fn write_tar(
 fn append_to_tar<W: io::Write>(
     mut builder: TarBuilder<W>,
     items: &[(PathBuf, PathBuf, bool)],
+    progress: &Progress,
 ) -> Result<()> {
-    append_to_tar_ref(&mut builder, items)?;
+    append_to_tar_ref(&mut builder, items, progress)?;
     builder.finish()?;
     Ok(())
 }
@@ -368,12 +386,28 @@ fn append_to_tar<W: io::Write>(
 fn append_to_tar_ref<W: io::Write>(
     builder: &mut TarBuilder<W>,
     items: &[(PathBuf, PathBuf, bool)],
+    progress: &Progress,
 ) -> Result<()> {
     for (abs, rel, is_dir) in items {
         if *is_dir {
             builder.append_dir(rel, abs)?;
         } else {
-            builder.append_path_with_name(abs, rel)?;
+            let metadata = fs::metadata(abs)?;
+            let mut header = tar::Header::new_gnu();
+            header.set_size(metadata.len());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                header.set_mode(metadata.permissions().mode());
+            }
+            if let Ok(mtime) = metadata.modified() {
+                if let Ok(dur) = mtime.duration_since(std::time::UNIX_EPOCH) {
+                    header.set_mtime(dur.as_secs());
+                }
+            }
+            let file = File::open(abs)?;
+            let mut reader = ProgressReader::new(file, progress);
+            builder.append_data(&mut header, rel, &mut reader)?;
         }
     }
     Ok(())

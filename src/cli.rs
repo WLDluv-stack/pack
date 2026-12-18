@@ -61,6 +61,9 @@ pub struct Cli {
     #[arg(long = "md5", value_name = "HASH", help = "Verify MD5 checksum before extracting")]
     pub md5: Option<String>,
 
+    #[arg(long = "no-progress", help = "Disable the progress bar shown for large archives on interactive terminals")]
+    pub no_progress: bool,
+
     #[arg(long = "completions", value_enum, value_name = "SHELL", help = "Generate shell completion script (zsh, bash, fish)")]
     pub completions: Option<CompletionShell>,
 }
@@ -86,6 +89,9 @@ pub enum Commands {
 
         #[arg(short = 'f', long = "force", help = "Overwrite output file if it already exists")]
         force: bool,
+
+        #[arg(long = "no-progress", help = "Disable the progress bar shown for large archives on interactive terminals")]
+        no_progress: bool,
     },
 
     #[command(about = "Verify SHA-256 or MD5 integrity of a file (via explicit hash or .sha256/.md5 sidecar)")]

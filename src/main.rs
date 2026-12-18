@@ -5,6 +5,7 @@ mod cli;
 mod diff;
 mod encoding;
 mod inspect;
+mod progress;
 mod interactive;
 mod security;
 mod undo;
@@ -34,7 +35,7 @@ fn main() {
 }
 
 fn run() -> anyhow::Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
 
     if let Some(shell) = cli.completions {
         print_completions(shell);
@@ -50,8 +51,9 @@ fn run() -> anyhow::Result<()> {
                 fast,
                 level,
                 force,
+                no_progress,
             } => {
-                return build::build_archive(&sources, output, clean, fast, level, force);
+                return build::build_archive(&sources, output, clean, fast, level, force, no_progress);
             }
             Commands::Check { file, sha256, md5 } => {
                 return verify_integrity(&file, sha256.as_deref(), md5.as_deref(), true);
@@ -125,6 +127,7 @@ fn run() -> anyhow::Result<()> {
         return Ok(());
     }
 
+    cli.no_progress = true;
     println!(
         "{} Processing {} archives in parallel...",
         "⚡".cyan().bold(),
@@ -308,6 +311,7 @@ fn process_single_archive(
         force: cli.force,
         clean_os: cli.clean_os,
         fix_perms: cli.fix_perms,
+        no_progress: cli.no_progress,
     })?;
 
     if cli.remove_source {

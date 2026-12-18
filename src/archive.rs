@@ -1,4 +1,5 @@
 use crate::encoding::{decode_zip_name, repair_mojibake_str};
+use crate::progress::{Progress, ProgressReader};
 use crate::inspect::{apply_strip_levels, StructureKind, StructurePlan};
 use crate::security::{fix_permissions, is_os_junk, resolve_collision, validate_safe_path};
 use crate::undo::UndoRecord;
@@ -42,6 +43,7 @@ pub struct ExtractOptions<'a> {
     pub force: bool,
     pub clean_os: bool,
     pub fix_perms: bool,
+    pub no_progress: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -632,6 +634,35 @@ pub fn extract_archive(opts: ExtractOptions<'_>) -> Result<ExtractionReport> {
         ensure_dir_tracked(&mapper.dest_root, &mut undo)?;
     }
 
+    let progress = if matches!(
+        fmt,
+        ArchiveFormat::SingleGz
+            | ArchiveFormat::SingleBz2
+            | ArchiveFormat::SingleXz
+            | ArchiveFormat::SingleZst
+    ) {
+        let approx = fs::metadata(opts.archive_path).map(|m| m.len()).unwrap_or(0);
+        Progress::unknown_total("Extracting", approx, opts.no_progress)
+    } else {
+        let total: u64 = opts
+            .entries
+            .iter()
+            .filter(|e| !e.is_dir && !is_symlink_mode(e.mode))
+            .filter(|e| match validate_safe_path(&e.path) {
+                Ok(safe) => {
+                    !(opts.clean_os && is_os_junk(&safe))
+                        && opts
+                            .selected_paths
+                            .map(|sel| sel.contains(&safe))
+                            .unwrap_or(true)
+                }
+                Err(_) => false,
+            })
+            .map(|e| e.uncompressed_size)
+            .fold(0u64, |acc, x| acc.saturating_add(x));
+        Progress::new("Extracting", total, opts.no_progress)
+    };
+
     let files_extracted = match fmt {
         ArchiveFormat::Zip => extract_zip(
             opts.archive_path,
@@ -640,6 +671,7 @@ pub fn extract_archive(opts: ExtractOptions<'_>) -> Result<ExtractionReport> {
             opts.clean_os,
             opts.fix_perms,
             &mut undo,
+            &progress,
         )?,
         ArchiveFormat::Tar
         | ArchiveFormat::TarGz
@@ -653,6 +685,7 @@ pub fn extract_archive(opts: ExtractOptions<'_>) -> Result<ExtractionReport> {
             opts.clean_os,
             opts.fix_perms,
             &mut undo,
+            &progress,
         )?,
         ArchiveFormat::SingleGz
         | ArchiveFormat::SingleBz2
@@ -665,6 +698,7 @@ pub fn extract_archive(opts: ExtractOptions<'_>) -> Result<ExtractionReport> {
             opts.clean_os,
             opts.fix_perms,
             &mut undo,
+            &progress,
         )?,
         ArchiveFormat::SevenZip | ArchiveFormat::Rar => extract_external(
             opts.archive_path,
@@ -674,8 +708,10 @@ pub fn extract_archive(opts: ExtractOptions<'_>) -> Result<ExtractionReport> {
             opts.clean_os,
             opts.fix_perms,
             &mut undo,
+            &progress,
         )?,
     };
+    progress.finish();
 
     Ok(ExtractionReport {
         archive: opts.archive_path.to_path_buf(),
@@ -694,6 +730,7 @@ fn extract_single_compressed(
     clean_os: bool,
     fix_perms: bool,
     undo: &mut UndoRecord,
+    progress: &Progress,
 ) -> Result<usize> {
     let out_name = PathBuf::from(normalize_base_name(archive_path));
     let safe = match should_skip_entry(&out_name, selected_paths, clean_os)? {
@@ -708,7 +745,8 @@ fn extract_single_compressed(
         ensure_dir_tracked(parent, undo)?;
     }
     let file = File::open(archive_path)?;
-    let mut reader = open_tar_reader(file, fmt)?;
+    let reader = open_tar_reader(file, fmt)?;
+    let mut reader = ProgressReader::new(reader, progress);
     let mut out = File::create(&target)?;
     io::copy(&mut reader, &mut out)?;
     drop(out);
@@ -778,6 +816,7 @@ fn extract_zip(
     clean_os: bool,
     fix_perms: bool,
     undo: &mut UndoRecord,
+    progress: &Progress,
 ) -> Result<usize> {
     let file = File::open(archive_path)?;
     let mut archive = ZipArchive::new(BufReader::new(file))?;
@@ -814,7 +853,8 @@ fn extract_zip(
                 ensure_dir_tracked(parent, undo)?;
             }
             let mut out = File::create(&target)?;
-            io::copy(&mut item, &mut out)?;
+            let mut reader = ProgressReader::new(&mut item, progress);
+            io::copy(&mut reader, &mut out)?;
             drop(out);
             if fix_perms {
                 fix_permissions(&target, false, orig_mode);
@@ -835,6 +875,7 @@ fn extract_tar(
     clean_os: bool,
     fix_perms: bool,
     undo: &mut UndoRecord,
+    progress: &Progress,
 ) -> Result<usize> {
     let file = File::open(archive_path)?;
     let reader = open_tar_reader(file, fmt)?;
@@ -882,7 +923,8 @@ fn extract_tar(
                 ensure_dir_tracked(parent, undo)?;
             }
             let mut out = File::create(&target)?;
-            io::copy(&mut entry, &mut out)?;
+            let mut reader = ProgressReader::new(&mut entry, progress);
+            io::copy(&mut reader, &mut out)?;
             drop(out);
             if fix_perms {
                 fix_permissions(&target, false, orig_mode);
@@ -903,6 +945,7 @@ fn extract_external(
     clean_os: bool,
     fix_perms: bool,
     undo: &mut UndoRecord,
+    progress: &Progress,
 ) -> Result<usize> {
     let tmp = TempDir::new()?;
     let tmp_path = tmp.path();
@@ -970,7 +1013,11 @@ fn extract_external(
             if let Some(parent) = target.parent() {
                 ensure_dir_tracked(parent, undo)?;
             }
-            fs::copy(dent.path(), &target)?;
+            let src = File::open(dent.path())?;
+            let mut reader = ProgressReader::new(src, progress);
+            let mut out = File::create(&target)?;
+            io::copy(&mut reader, &mut out)?;
+            drop(out);
             if fix_perms {
                 fix_permissions(&target, false, None);
             }
