@@ -1,0 +1,13 @@
+pkgbase = pack
+	pkgdesc = No-surprise archive extractor
+	pkgver = 0.3.0
+	pkgrel = 1
+	url = https://github.com/WLDluv-stack/pack
+	arch = x86_64
+	arch = aarch64
+	license = GPL-3.0-or-later
+	makedepends = cargo
+	source = pack-0.3.0.tar.gz::https://github.com/WLDluv-stack/pack/archive/refs/tags/v0.3.0.tar.gz
+	sha256sums = 86e8e24ddcd96961545dc3584744641fd6423379386c1e7961f783db6a78d1a6
+
+pkgname = pack

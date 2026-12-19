@@ -1,0 +1,32 @@
+# Maintainer: WlD <248935579+WLDluv-stack@users.noreply.github.com>
+pkgname=pack
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="No-surprise archive extractor"
+arch=('x86_64' 'aarch64')
+url="https://github.com/WLDluv-stack/pack"
+license=('GPL-3.0-or-later')
+makedepends=('cargo')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('86e8e24ddcd96961545dc3584744641fd6423379386c1e7961f783db6a78d1a6')
+
+prepare() {
+    cd "$pkgname-$pkgver"
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$pkgname-$pkgver"
+    cargo build --release --frozen
+}
+
+check() {
+    cd "$pkgname-$pkgver"
+    cargo test --frozen
+}
+
+package() {
+    cd "$pkgname-$pkgver"
+    install -Dm755 "target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

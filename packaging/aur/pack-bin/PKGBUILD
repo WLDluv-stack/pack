@@ -1,0 +1,19 @@
+# Maintainer: WlD <248935579+WLDluv-stack@users.noreply.github.com>
+pkgname=pack-bin
+pkgver=0.3.0
+pkgrel=1
+pkgdesc="No-surprise archive extractor (prebuilt binary)"
+arch=('x86_64')
+url="https://github.com/WLDluv-stack/pack"
+license=('GPL-3.0-or-later')
+provides=('pack')
+conflicts=('pack')
+source=("$pkgname-$pkgver::$url/releases/download/v$pkgver/pack-linux-x86_64"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/WLDluv-stack/pack/v$pkgver/LICENSE")
+sha256sums=('194a79e3e9f9f3149e8252744fe2fe8ee25ee4a6a05ab799918640ab060f9168'
+            '3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986')
+
+package() {
+    install -Dm755 "$pkgname-$pkgver" "$pkgdir/usr/bin/pack"
+    install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
